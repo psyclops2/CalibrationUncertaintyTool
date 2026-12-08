@@ -4,6 +4,7 @@ cd /d "%~dp0"
 
 set "VENV_PYTHON=%CD%\venv\Scripts\python.exe"
 set "VENV_PYTHONW=%CD%\venv\Scripts\pythonw.exe"
+set "PATH=%CD%\venv\Scripts;%PATH%"
 
 if not exist "%VENV_PYTHON%" (
     echo [ERROR] Virtual environment not found. Please run setup.bat first.
@@ -14,7 +15,7 @@ if not exist "%VENV_PYTHON%" (
 echo Generating and compiling translation files...
 "%VENV_PYTHON%" -m src.i18n.generate_translations
 if errorlevel 1 (
-    echo [WARN] Failed to update translation files. Continuing with existing translations...
+    echo [WARN] Failed to update compiled translation files. Continuing with built-in translations...
 )
 
 echo Starting the application...

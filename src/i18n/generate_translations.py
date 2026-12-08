@@ -45,14 +45,41 @@ def generate_ts_file(language_code, translations, output_path):
         f.write(ts_content)
     print(f"Generated TS file: {output_path}")
 
+def _find_lrelease_executable():
+    lrelease_name = 'lrelease.exe' if os.name == 'nt' else 'lrelease'
+    pyside_lrelease_name = 'pyside6-lrelease.exe' if os.name == 'nt' else 'pyside6-lrelease'
+
+    try:
+        import PySide6
+        pyside_dir = Path(PySide6.__file__).resolve().parent
+        bundled_tool = pyside_dir / lrelease_name
+        if bundled_tool.is_file():
+            return str(bundled_tool)
+    except ImportError:
+        pass
+
+    local_tool = Path(sys.executable).parent / pyside_lrelease_name
+    if local_tool.is_file():
+        return str(local_tool)
+
+    return shutil.which('pyside6-lrelease') or shutil.which('lrelease')
+
+
 def compile_ts_to_qm(ts_file, qm_file):
-    local_tool = Path(sys.executable).parent / ('pyside6-lrelease.exe' if os.name=='nt' else 'pyside6-lrelease')
-    executable = str(local_tool) if local_tool.is_file() else shutil.which('pyside6-lrelease')
+    executable = _find_lrelease_executable()
     if not executable:
         raise RuntimeError('pyside6-lrelease is not installed in the active Python environment')
     command = [executable, ts_file, '-qm', qm_file]
     try:
-        result = subprocess.run(command, check=True, capture_output=True, text=True, encoding='utf-8', timeout=30)
+        result = subprocess.run(
+            command,
+            check=True,
+            capture_output=True,
+            text=True,
+            encoding='utf-8',
+            errors='replace',
+            timeout=30,
+        )
         print(f"Updating '{qm_file}'...")
         # lrelease prints its output to stdout, so we print it
         print(result.stdout.strip())

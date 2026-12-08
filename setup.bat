@@ -101,6 +101,12 @@ if errorlevel 1 (
     )
 )
 
+echo Generating and compiling translation files...
+"%VENV_PYTHON%" -m src.i18n.generate_translations
+if errorlevel 1 (
+    echo [WARN] Failed to update compiled translation files. Built-in translations will still be used.
+)
+
 echo.
 echo ==============================
 echo Setup complete!

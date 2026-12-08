@@ -877,7 +877,8 @@ class MainWindow(QMainWindow):
         """言語を動的に変更する"""
         # システムロケールの使用をオフにする
         self.language_manager.toggle_system_locale(False)
-        self.system_locale_action.setChecked(False)
+        if hasattr(self, 'system_locale_action'):
+            self.system_locale_action.setChecked(False)
         
         if self.language_manager.change_language(language_code):
             # 新しい言語をロード
