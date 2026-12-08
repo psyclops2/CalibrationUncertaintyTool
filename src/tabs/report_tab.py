@@ -8,6 +8,7 @@ import numpy as np
 import html as html_lib
 import textwrap
 import re
+from string import Template
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QComboBox,
                              QPushButton, QFileDialog, QTextEdit, QLabel, QMessageBox, QStackedWidget)
 from PySide6.QtCore import Qt, Signal, Slot
@@ -46,6 +47,34 @@ class ReportTab(BaseTab):
         .revision-table { width: 100%; border-collapse: collapse; margin-top: 10px; }
         .revision-table th, .revision-table td { border: none; padding: 8px; text-align: left; }
     """).strip()
+    _FALLBACK_DOCUMENT_TEMPLATE = textwrap.dedent("""\
+        <html>
+        <head>
+            <meta charset="utf-8">
+            <title>$title</title>
+            <style>
+        $css
+            </style>
+        </head>
+        <body>
+        <div class="container">
+        $document_info
+        $model_equation
+        $correlation_matrix
+        $variable_list
+        $calibration_points
+        $revision_history
+        </div>
+        </body>
+        </html>
+    """)
+    _FALLBACK_POINT_TEMPLATE = textwrap.dedent("""\
+        $point_title
+        $variable_details
+        $uncertainty_budget
+        $calculation_result
+        $output_covariance
+    """)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -428,6 +457,28 @@ class ReportTab(BaseTab):
             
 
 
+    def _get_template_dir(self):
+        """Return the `templates/report/` directory under the project root."""
+        try:
+            return Path(__file__).resolve().parents[2] / "templates" / "report"
+        except Exception:
+            return None
+
+    def _load_report_template(self, name, fallback):
+        """Load `<name>_custom.html` if present, otherwise `<name>.html`, or fallback."""
+        template_dir = self._get_template_dir()
+        if template_dir:
+            for filename in (f"{name}_custom.html", f"{name}.html"):
+                path = Path(template_dir) / filename
+                try:
+                    if path.is_file():
+                        content = path.read_text(encoding="utf-8-sig")
+                        if content.strip():
+                            return content
+                except Exception as e:
+                    log_error(f"Template read error ({path}): {str(e)}", details=traceback.format_exc())
+        return fallback
+
     def _get_css_dir(self):
         """
         Return the `css/` directory under the project root.
@@ -566,26 +617,19 @@ class ReportTab(BaseTab):
                 table_classes="three-line doc-table",
             )
 
-            parts = [textwrap.dedent(f"""
-                <html>
-                <head>
-                    <meta charset="utf-8">
-                    <title>{self.tr(REPORT_TITLE_HTML)}</title>
-                    <style>
-{report_css}
-                    </style>
-                </head>
-                <body>
-                <div class="container">
-                    <div class="title">{self.tr(REPORT_DOCUMENT_INFO)}</div>
-                    {doc_table_html}
-                    <div class="subtitle">{self.tr(DESCRIPTION_LABEL)}</div>
-                    <div class="description-body">{description_display}</div>
-                    <div class="title">{self.tr(REPORT_MODEL_EQUATION)}</div>
-                    <div class="equation">{self.equation_formatter.format_equation(model_equation)}</div>
-                """).strip()]
-
-            parts.append(self._build_correlation_matrix_html())
+            document_table_section_html = (
+                f'<div class="title">{self.tr(REPORT_DOCUMENT_INFO)}</div>\n{doc_table_html}'
+            )
+            description_section_html = (
+                f'<div class="subtitle">{self.tr(DESCRIPTION_LABEL)}</div>\n'
+                f'<div class="description-body">{description_display}</div>'
+            )
+            document_info_html = f"{document_table_section_html}\n{description_section_html}"
+            model_equation_html = (
+                f'<div class="title">{self.tr(REPORT_MODEL_EQUATION)}</div>\n'
+                f'<div class="equation">{self.equation_formatter.format_equation(model_equation)}</div>'
+            )
+            correlation_matrix_html = self._build_correlation_matrix_html()
 
             # 螟画焚荳隕ｧ繝・・繝悶Ν
             variable_table_rows = [[
@@ -629,11 +673,14 @@ class ReportTab(BaseTab):
                     f"<td>{definition}</td>",
                     f"<td>{uncertainty_type}</td>",
                 ])
-            parts.append(f'<div class="title">{self.tr(REPORT_VARIABLE_LIST)}</div>')
-            parts.append(self._render_three_line_table(variable_table_rows, header_row_indexes={0}))
+            variable_list_parts = [
+                f'<div class="title">{self.tr(REPORT_VARIABLE_LIST)}</div>',
+                self._render_three_line_table(variable_table_rows, header_row_indexes={0}),
+            ]
             for name, images in definition_images:
-                parts.append('<div><strong>' + self._format_variable_name_html(name) + '</strong></div>')
-                parts.append('<div class="description-body">' + '<br/>'.join(images) + '</div>')
+                variable_list_parts.append('<div><strong>' + self._format_variable_name_html(name) + '</strong></div>')
+                variable_list_parts.append('<div class="description-body">' + '<br/>'.join(images) + '</div>')
+            variable_list_html = "\n".join(variable_list_parts)
 
             # 蝗槫ｸｰ繝｢繝・Ν荳隕ｧ繧ｻ繧ｯ繧ｷ繝ｧ繝ｳ
             point_names = getattr(self.parent, 'value_names', [])
@@ -660,9 +707,13 @@ class ReportTab(BaseTab):
             if calc_tab and hasattr(calc_tab, 'value_combo') and hasattr(calc_tab.value_combo, 'currentIndex'):
                 original_calc_combo_index = calc_tab.value_combo.currentIndex()
 
+            point_template = self._load_report_template("point", self._FALLBACK_POINT_TEMPLATE)
+            point_blocks = []
+
             for idx, point_name in enumerate(point_names):
                 self.value_handler.current_value_index = idx
-                parts.append(f'<div class="title">{self.tr(REPORT_CALIBRATION_POINT)}: {point_name}</div>')
+                point_title_html = f'<div class="title">{self.tr(REPORT_CALIBRATION_POINT)}: {point_name}</div>'
+                detail_parts = []
 
                 # 蜷・､画焚縺ｮ隧ｳ邏ｰ
                 for var_name in variable_names:
@@ -670,7 +721,7 @@ class ReportTab(BaseTab):
                         continue
                     try:
                         var_data = get_variable_data(var_name)
-                        parts.append(f"<div><strong>{self._format_variable_name_html(var_name)}</strong></div>")
+                        detail_parts.append(f"<div><strong>{self._format_variable_name_html(var_name)}</strong></div>")
                         uncertainty_type = var_data.get('type', '')
                         values_list = var_data.get('values', [])
                         if not isinstance(values_list, list):
@@ -683,9 +734,9 @@ class ReportTab(BaseTab):
                                 from src.utils.input_sources import source_packet
                                 packet = source_packet(self.parent,var_name,idx)
                                 value_item.update(central_value=str(packet['mean']),standard_uncertainty=str(packet['u']),degrees_of_freedom=str(packet['df']))
-                                parts.append(self._format_description_block(tr_ui('入力元：')+packet['label']+'\n'+packet['note']))
+                                detail_parts.append(self._format_description_block(tr_ui('入力元：')+packet['label']+'\n'+packet['note']))
                             except Exception as error:
-                                parts.append(self._format_description_block('入力元を評価できません：'+str(error)))
+                                detail_parts.append(self._format_description_block('入力元を評価できません：'+str(error)))
                                 continue
 
                         unit = self._to_display_text(var_data.get('unit', ''), self.UNIT_PLACEHOLDER)
@@ -695,20 +746,20 @@ class ReportTab(BaseTab):
                         if uncertainty_type == 'A':
                             standard_uncertainty = self._to_display_text(format_zero_safe_str(value_item.get('standard_uncertainty', '-')))
                             degrees_of_freedom = self._to_display_text(value_item.get('degrees_of_freedom', '-'))
-                            parts.append(self._format_two_row_table(
+                            detail_parts.append(self._format_two_row_table(
                                 [self.tr(REPORT_CENTRAL_VALUE), self.tr(REPORT_UNIT), self.tr(REPORT_STANDARD_UNCERTAINTY), self.tr(REPORT_DOF)],
                                 [central_value, unit, standard_uncertainty, degrees_of_freedom],
                             ))
                             if not value_item.get('input_source'):
-                                parts.append(self._format_measurements_table(value_item.get('measurements', '')))
-                            parts.append(self._format_description_block(value_item.get('description', '')))
+                                detail_parts.append(self._format_measurements_table(value_item.get('measurements', '')))
+                            detail_parts.append(self._format_description_block(value_item.get('description', '')))
                             if 'evaluation_mode' in value_item and not value_item.get('input_source'):
                                 from src.utils.variable_utils import TYPE_A_MODES
                                 method = tr_ui(TYPE_A_MODES[value_item['evaluation_mode']])
                                 if value_item['evaluation_mode'] == 'pooled':
                                     method += (' / s=' + str(value_item.get('pooled_standard_deviation', '')) +
                                                ' / ν=' + str(value_item.get('pooled_degrees_of_freedom', '')))
-                                parts.append(self._format_description_block(tr_ui('Type A評価：') + method + '\n' +
+                                detail_parts.append(self._format_description_block(tr_ui('Type A評価：') + method + '\n' +
                                                                        value_item.get('evaluation_note', '')))
                         elif uncertainty_type == 'B':
                             half_width = self._to_display_text(format_zero_safe_str(value_item.get('half_width', '-')))
@@ -718,24 +769,27 @@ class ReportTab(BaseTab):
                             raw_divisor = value_item.get('divisor', var_data.get('divisor', ''))
                             divisor = self._to_display_text(format_divisor_display(raw_divisor, distribution))
                             degrees_of_freedom = self._to_display_text(value_item.get('degrees_of_freedom', '-'))
-                            parts.append(self._format_two_row_table(
+                            detail_parts.append(self._format_two_row_table(
                                 [self.tr(REPORT_CENTRAL_VALUE), self.tr(REPORT_UNIT), self.tr(HALF_WIDTH), self.tr(REPORT_DISTRIBUTION), self.tr(DIVISOR), self.tr(REPORT_DOF)],
                                 [central_value, unit, half_width, distribution_label, divisor, degrees_of_freedom],
                             ))
-                            parts.append(self._format_description_block(value_item.get('description', '')))
+                            detail_parts.append(self._format_description_block(value_item.get('description', '')))
                         elif uncertainty_type == 'fixed':
-                            parts.append(self._format_two_row_table(
+                            detail_parts.append(self._format_two_row_table(
                                 [self.tr(REPORT_CENTRAL_VALUE), self.tr(REPORT_UNIT)],
                                 [central_value, unit],
                             ))
-                            parts.append(self._format_description_block(value_item.get('description', '')))
+                            detail_parts.append(self._format_description_block(value_item.get('description', '')))
                         else:
-                            parts.append("<div>-</div>")
+                            detail_parts.append("<div>-</div>")
                     except Exception:
-                        parts.append(f"<div>-</div>")
+                        detail_parts.append(f"<div>-</div>")
+                variable_details_html = "\n".join(detail_parts)
 
                 # 荳咲｢ｺ縺九＆縺ｮ繝舌ず繧ｧ繝・ヨ・郁ｨ育ｮ励ち繝悶°繧牙叙蠕暦ｼ・
-                parts.append(f'<h4>{self.tr(REPORT_UNCERTAINTY_BUDGET)}</h4>')
+                budget_parts = [f'<h4>{self.tr(REPORT_UNCERTAINTY_BUDGET)}</h4>']
+                result_parts = []
+                covariance_parts = []
                 if calc_tab:
                     if hasattr(calc_tab, 'value_handler'):
                         calc_tab.value_handler.current_value_index = idx
@@ -792,10 +846,10 @@ class ReportTab(BaseTab):
                                 self._build_cell_html(item['contribution']),
                                 self._build_cell_html(item['contribution_rate']),
                             ])
-                        parts.append(self._render_three_line_table(budget_rows, header_row_indexes={0}))
+                        budget_parts.append(self._render_three_line_table(budget_rows, header_row_indexes={0}))
 
-                    # 險育ｮ礼ｵ先棡
-                    parts.append(f"<h4>{self.tr(REPORT_CALCULATION_RESULT)}</h4>")
+                    # Calculation result
+                    result_parts.append(f"<h4>{self.tr(REPORT_CALCULATION_RESULT)}</h4>")
                     if formatted_equation is None:
                         formatted_equation = self.equation_formatter.format_equation(equation)
                     result_rows = [
@@ -807,9 +861,9 @@ class ReportTab(BaseTab):
                         [self._build_coverage_factor_cell_html(self.tr(REPORT_COVERAGE_FACTOR)), self._build_cell_html(calc_tab.coverage_factor_label.text())],
                         [self._build_cell_html(self.tr(REPORT_EXPANDED_UNCERTAINTY)), self._build_cell_html(calc_tab.expanded_uncertainty_label.text())],
                     ]
-                    parts.append(self._render_three_line_table(result_rows, header_row_indexes={0}))
+                    result_parts.append(self._render_three_line_table(result_rows, header_row_indexes={0}))
                     if hasattr(calc_tab,'evaluation_note_label') and calc_tab.evaluation_note_label.text():
-                        parts.append(self._format_description_block(calc_tab.evaluation_note_label.text()))
+                        result_parts.append(self._format_description_block(calc_tab.evaluation_note_label.text()))
                     point_value = self.parent.variable_values.get(result_var,{}).get('values',[])
                     if idx < len(point_value) and point_value[idx].get('include_output_covariance',False):
                         try:
@@ -817,13 +871,21 @@ class ReportTab(BaseTab):
                             import math
                             names,covariance,correlation = evaluate_outputs(self.parent,idx)
                             for title,matrix in (('出力間の共分散（行の単位 × 列の単位）',covariance),('出力間の相関係数',correlation)):
-                                parts.append('<h4>'+title+'</h4>')
+                                covariance_parts.append('<h4>'+title+'</h4>')
                                 rows = [[self._build_cell_html('','th')]+[self._build_cell_html(name+' ['+self.parent.variable_values[name].get('unit','')+']','th') for name in names]]
                                 for i,name in enumerate(names):
                                     rows.append([self._build_cell_html(name)]+[self._build_cell_html(f'{float(matrix[i,j]):.8g}' if math.isfinite(float(matrix[i,j])) else tr_ui('未定義（u=0）')) for j in range(len(names))])
-                                parts.append(self._render_three_line_table(rows,header_row_indexes={0}))
+                                covariance_parts.append(self._render_three_line_table(rows,header_row_indexes={0}))
                         except Exception as error:
-                            parts.append(self._format_description_block('出力間の共分散を評価できません：'+str(error)))
+                            covariance_parts.append(self._format_description_block('出力間の共分散を評価できません：'+str(error)))
+
+                point_blocks.append(Template(point_template).safe_substitute(
+                    point_title=point_title_html,
+                    variable_details=variable_details_html,
+                    uncertainty_budget="\n".join(budget_parts),
+                    calculation_result="\n".join(result_parts),
+                    output_covariance="\n".join(covariance_parts),
+                ))
 
             self.value_handler.current_value_index = original_point_index
             if calc_tab and hasattr(calc_tab, 'value_handler') and original_calc_point_index is not None:
@@ -841,7 +903,7 @@ class ReportTab(BaseTab):
             if calc_tab and hasattr(calc_tab, 'calculate_sensitivity_coefficients'):
                 calc_tab.calculate_sensitivity_coefficients(equation)
 
-            parts.append(f'<div class="title">{self.tr(REPORT_REVISION_HISTORY)}</div>')
+            revision_parts = [f'<div class="title">{self.tr(REPORT_REVISION_HISTORY)}</div>']
             revision_table_rows = [[
                 self._build_cell_html(self.tr(REVISION_VERSION), "th"),
                 self._build_cell_html(self.tr(REVISION_DESCRIPTION), "th"),
@@ -862,18 +924,27 @@ class ReportTab(BaseTab):
                     ])
             else:
                 revision_table_rows.append([f"<td colspan=\"6\">-</td>"])
-            parts.append(self._render_three_line_table(
+            revision_parts.append(self._render_three_line_table(
                 revision_table_rows,
                 header_row_indexes={0},
                 table_classes="three-line revision-table",
             ))
+            revision_history_html = "\n".join(revision_parts)
 
-            parts.append("""
-            </div>
-            </body>
-            </html>
-            """)
-            return embed_report_images(''.join(parts), getattr(self.parent, 'image_assets', {}))
+            document_template = self._load_report_template("document", self._FALLBACK_DOCUMENT_TEMPLATE)
+            rendered_html = Template(document_template).safe_substitute(
+                title=self.tr(REPORT_TITLE_HTML),
+                css=report_css,
+                document_info=document_info_html,
+                document_table=document_table_section_html,
+                description=description_section_html,
+                model_equation=model_equation_html,
+                correlation_matrix=correlation_matrix_html,
+                variable_list=variable_list_html,
+                calibration_points="\n".join(point_blocks),
+                revision_history=revision_history_html,
+            )
+            return embed_report_images(rendered_html, getattr(self.parent, 'image_assets', {}))
 
         except Exception as e:
             log_error(f"HTML逕滓・繧ｨ繝ｩ繝ｼ: {str(e)}", details=traceback.format_exc())
