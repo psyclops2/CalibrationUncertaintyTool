@@ -115,7 +115,7 @@ def test_report_tab_variable_detail_layout_type_a_and_b(qapp):
 
     html = tab.generate_report_html("Y=XA+XB")
 
-    assert "REPORT_VARIABLE_DETAILS" not in html
+    assert "REPORT_VARIABLE_DETAILS" in html
     assert "DETAIL_DESCRIPTION" not in html
     assert "<strong>XA</strong>" in html
     assert "<strong>XB</strong>" in html
@@ -131,6 +131,8 @@ def test_report_tab_variable_detail_layout_type_a_and_b(qapp):
     assert "<td>50</td>" in html
     assert "TypeA detail" in html
     assert "TypeB detail" in html
+    assert html.index("<strong>XA</strong>") < html.index("TypeA detail") < html.index("<td>10</td>")
+    assert html.index("<strong>XB</strong>") < html.index("TypeB detail") < html.index("<td>20</td>")
 
 
 def test_report_tab_variable_detail_layout_fixed_uses_plain_description(qapp):
@@ -171,6 +173,7 @@ def test_report_tab_variable_detail_layout_fixed_uses_plain_description(qapp):
     assert "<strong>XF</strong>" in html
     assert "DETAIL_DESCRIPTION" not in html
     assert "Fixed detail" in html
+    assert html.index("<strong>XF</strong>") < html.index("Fixed detail") < html.index("<td>5</td>")
     assert "<th>REPORT_CENTRAL_VALUE</th><th>REPORT_UNIT</th>" in html
     assert "<th>DETAIL_DESCRIPTION</th>" not in html
 
@@ -388,3 +391,150 @@ def test_report_tab_syncs_calculation_tab_selection_when_result_changes(qapp):
     html_y2 = tab.generate_report_html("Y2=B")
     assert "CV_Y2" in html_y2
     assert "factor<sub>Y2</sub>" in html_y2
+
+
+def test_report_tab_omits_empty_description_and_renders_variable_heading_metadata(qapp):
+    class DummyParent:
+        pass
+
+    parent = DummyParent()
+    parent.last_equation = "Y=X"
+    parent.document_info = {}
+    parent.variables = ["Y", "X"]
+    parent.result_variables = ["Y"]
+    parent.value_names = ["P1"]
+    parent.variable_values = {
+        "X": {
+            "unit": "V",
+            "definition": "Standard voltage",
+            "type": "B",
+            "distribution": "NORMAL_DISTRIBUTION",
+            "values": [
+                {
+                    "central_value": "10",
+                    "half_width": "0.1",
+                    "divisor": "1",
+                    "degrees_of_freedom": "inf",
+                    "description": "",
+                }
+            ],
+        },
+        "Y": {
+            "unit": "V",
+            "type": "result",
+            "values": [{"central_value": "10"}],
+        },
+    }
+
+    tab = ReportTab()
+    tab.parent = parent
+    tab.result_combo.addItem("Y")
+    tab.result_combo.setCurrentIndex(0)
+
+    html = tab.generate_report_html("Y=X")
+
+    details_section = html[html.index("REPORT_VARIABLE_DETAILS"):]
+    assert '<div class="description-body">' not in details_section
+    assert '<div class="variable-heading"><strong>X</strong>' in details_section
+    assert "Standard voltage" in details_section
+    assert '<span class="variable-type-badge">' in details_section
+
+
+def test_report_tab_translates_distribution_labels_in_ja_and_en(qapp, tmp_path, monkeypatch):
+    import shutil
+    from pathlib import Path
+    from PySide6.QtCore import QCoreApplication
+    from src.utils.config_loader import ConfigLoader
+    from src.utils.language_manager import LanguageManager
+    from src.utils.value_handler import ValueHandler
+
+    repo_config = Path(__file__).resolve().parents[1] / "config.ini"
+    temp_config = tmp_path / "config.ini"
+    shutil.copy2(repo_config, temp_config)
+    monkeypatch.setattr("src.utils.language_manager.ConfigLoader", lambda: ConfigLoader(str(temp_config)))
+
+    class _FakeLabel:
+        def __init__(self, text):
+            self._text = text
+
+        def text(self):
+            return self._text
+
+    class _FakeTableItem:
+        def __init__(self, text):
+            self._text = text
+
+        def text(self):
+            return self._text
+
+    class _FakeTable:
+        def rowCount(self):
+            return 1
+
+        def item(self, row, col):
+            values = ["X", "10", "0.1", "inf", "", "1", "0.1", "100%"]
+            return _FakeTableItem(values[col])
+
+    class _FakeCalcTab:
+        def __init__(self):
+            self.calibration_table = _FakeTable()
+            self.central_value_label = _FakeLabel("10 V")
+            self.standard_uncertainty_label = _FakeLabel("0.1 V")
+            self.effective_degrees_of_freedom_label = _FakeLabel("Infinite")
+            self.coverage_factor_label = _FakeLabel("2")
+            self.expanded_uncertainty_label = _FakeLabel("0.2 V")
+            self.evaluation_note_label = _FakeLabel("")
+
+        def calculate_sensitivity_coefficients(self, equation):
+            return None
+
+    class DummyParent:
+        pass
+
+    parent = DummyParent()
+    parent.last_equation = "Y=X"
+    parent.document_info = {}
+    parent.variables = ["Y", "X"]
+    parent.result_variables = ["Y"]
+    parent.value_names = ["P1"]
+    parent.current_value_index = 0
+    parent.variable_values = {
+        "X": {
+            "unit": "V",
+            "type": "B",
+            "distribution": "NORMAL_DISTRIBUTION",
+            "divisor": "1",
+            "values": [
+                {
+                    "central_value": "10",
+                    "half_width": "0.1",
+                    "divisor": "1",
+                    "degrees_of_freedom": "inf",
+                    "description": "",
+                }
+            ],
+        },
+        "Y": {
+            "unit": "V",
+            "type": "result",
+            "values": [{"central_value": "10"}],
+        },
+    }
+    parent.value_handler = ValueHandler(parent)
+    parent.uncertainty_calculation_tab = _FakeCalcTab()
+
+    manager = LanguageManager()
+    try:
+        for lang, expected in (("ja", "正規分布"), ("en", "Normal Distribution")):
+            assert manager.change_language(lang) is True
+            assert manager.load_language() is True
+            tab = ReportTab()
+            tab.parent = parent
+            tab.value_handler = parent.value_handler
+            tab.result_combo.addItem("Y")
+            tab.result_combo.setCurrentIndex(0)
+            html = tab.generate_report_html("Y=X")
+            assert "NORMAL_DISTRIBUTION" not in html
+            assert html.count(f"<td>{expected}</td>") >= 2
+    finally:
+        QCoreApplication.removeTranslator(manager.translator)

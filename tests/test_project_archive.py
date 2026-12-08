@@ -76,6 +76,7 @@ def test_invalid_archives_rejected(tmp_path, fault, monkeypatch):
 def test_open_save_recovery_and_reset_preserve_assets(window, tmp_path, monkeypatch):
     ident, asset = sample_image()
     data = window.get_save_data()
+    data.setdefault('document_info', {})['description_markdown'] = f'![img](asset:{ident})'
     data['image_assets'] = {ident: asset}
     source = tmp_path / 'input.zip'
     write_project(source, data)

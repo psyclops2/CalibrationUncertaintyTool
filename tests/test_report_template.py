@@ -11,6 +11,7 @@ try:
         REPORT_MODEL_EQUATION,
         REPORT_REVISION_HISTORY,
         REPORT_UNCERTAINTY_BUDGET,
+        REPORT_VARIABLE_DETAILS,
         REPORT_VARIABLE_LIST,
     )
 except ImportError:
@@ -111,11 +112,12 @@ def test_report_default_template_renders_sections_in_default_order(qapp):
     eq_pos = html.index(tab.tr(REPORT_MODEL_EQUATION))
     var_pos = html.index(tab.tr(REPORT_VARIABLE_LIST))
     pt_pos = html.index(f"{tab.tr(REPORT_CALIBRATION_POINT)}: Point1")
-    budget_pos = html.index(tab.tr(REPORT_UNCERTAINTY_BUDGET))
     result_pos = html.index(tab.tr(REPORT_CALCULATION_RESULT))
+    budget_pos = html.index(tab.tr(REPORT_UNCERTAINTY_BUDGET))
+    details_pos = html.index(tab.tr(REPORT_VARIABLE_DETAILS))
     rev_pos = html.index(tab.tr(REPORT_REVISION_HISTORY))
 
-    assert doc_pos < eq_pos < var_pos < pt_pos < budget_pos < result_pos < rev_pos
+    assert doc_pos < eq_pos < var_pos < pt_pos < result_pos < budget_pos < details_pos < rev_pos
 
 
 def test_report_custom_templates_can_reorder_and_omit_sections(qapp, tmp_path, monkeypatch):
@@ -175,3 +177,30 @@ def test_report_falls_back_when_template_dir_missing_or_empty(qapp, tmp_path, mo
     html_empty = tab.generate_report_html("Y = X")
     assert tab.tr(REPORT_DOCUMENT_INFO) in html_empty
     assert tab.tr(REPORT_REVISION_HISTORY) in html_empty
+
+
+def test_report_display_uses_html_report_preview_matching_exported_html(qapp):
+    from src.widgets.html_report_preview import HtmlReportPreview
+
+    tab = _make_report_tab(qapp)
+    assert isinstance(tab.report_display, HtmlReportPreview)
+
+    class _EqHandler:
+        def get_target_equation(self, result_var):
+            return "Y = X"
+
+    tab.equation_handler = _EqHandler()
+    tab.generate_report(show_errors=False)
+
+    assert tab._last_generated_html
+    assert tab.report_display.toHtml() == tab._last_generated_html
+    assert tab.report_display.web_view is not None
+    assert "Point1" in tab.report_display.toPlainText()
+
+    tab.report_display.setPlainText("Plain error message")
+    assert tab.report_display.toPlainText() == "Plain error message"
+    assert "Plain error message" in tab.report_display.toHtml()
+
+    tab.report_display.clear()
+    assert tab.report_display.toHtml() == ""
+    assert tab.report_display.toPlainText() == ""

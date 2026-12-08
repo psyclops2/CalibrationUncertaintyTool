@@ -10,7 +10,7 @@ import textwrap
 import re
 from string import Template
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QComboBox,
-                             QPushButton, QFileDialog, QTextEdit, QLabel, QMessageBox, QStackedWidget)
+                             QPushButton, QFileDialog, QLabel, QMessageBox, QStackedWidget)
 from PySide6.QtCore import Qt, Signal, Slot
 from src.utils.equation_handler import EquationHandler
 from src.utils.config_loader import use_calculation_config
@@ -26,6 +26,7 @@ from src.utils.markdown_renderer import render_markdown_to_html
 from src.utils.image_assets import embed_report_images
 from src.utils.quantity_notation import format_quantity_name
 from src.utils.ui_translation import tr_ui
+from src.widgets.html_report_preview import HtmlReportPreview
 from src.widgets.print_preview import PrintPreview
 
 class ReportTab(BaseTab):
@@ -33,19 +34,31 @@ class ReportTab(BaseTab):
     _FALLBACK_REPORT_CSS = textwrap.dedent("""\
         body { font-family: sans-serif; margin: 20px; }
         .container { max-width: 800px; margin: auto; }
-        .title { font-size: 20px; font-weight: bold; margin-top: 20px; margin-bottom: 10px; border-bottom: 1px solid #ccc; padding-bottom: 5px;}
+        .title { font-size: 20px; font-weight: bold; margin-top: 28px; margin-bottom: 12px; border-bottom: 1.5px solid #999; padding-bottom: 5px; }
+        .subtitle { font-size: 16px; font-weight: bold; margin-top: 16px; margin-bottom: 8px; color: #333; }
+        h4 { font-size: 15px; font-weight: bold; margin-top: 18px; margin-bottom: 8px; padding-left: 8px; border-left: 3px solid #666; color: #222; }
+        .calibration-point { margin-top: 24px; }
+        .variable-detail { margin-bottom: 16px; padding-top: 4px; break-inside: avoid; page-break-inside: avoid; }
+        .variable-heading { font-size: 14px; margin-bottom: 6px; }
+        .variable-definition { font-weight: normal; color: #444; margin-left: 6px; }
+        .variable-type-badge { display: inline-block; font-size: 11px; font-weight: normal; color: #444; background: #f0f0f0; border: 1px solid #d0d0d0; border-radius: 3px; padding: 1px 6px; margin-left: 8px; }
         table { width: 100%; border-collapse: collapse; margin-bottom: 20px; }
         .three-line, .three-line thead, .three-line tbody, .three-line tr, .three-line th, .three-line td { border: none !important; }
         .three-line th, .three-line td { padding: 8px; text-align: left; }
         .three-line .tl-first th, .three-line .tl-first td { border-top: 1.5px solid #222 !important; }
         .three-line .tl-header th, .three-line .tl-header td { border-bottom: 1px solid #666 !important; }
         .three-line .tl-last th, .three-line .tl-last td { border-bottom: 1.5px solid #222 !important; }
+        .budget-table th:nth-child(2), .budget-table td:nth-child(2), .budget-table th:nth-child(3), .budget-table td:nth-child(3), .budget-table th:nth-child(4), .budget-table td:nth-child(4), .budget-table th:nth-child(6), .budget-table td:nth-child(6), .budget-table th:nth-child(7), .budget-table td:nth-child(7), .budget-table th:nth-child(8), .budget-table td:nth-child(8) { text-align: right; }
+        .measurements-table th, .measurements-table td, .matrix-table td { text-align: right; }
         .equation { font-family: 'Times New Roman', serif; font-size: 16px; padding: 10px; border: 1px solid #ccc; margin-bottom: 20px; }
         .doc-table th { width: 180px; }
-        .subtitle { font-size: 20px; font-weight: bold; margin-top: 10px; margin-bottom: 6px; }
-        .description-body { border: 1px solid #ddd; padding: 10px; }
+        .description-body { border: 1px solid #ddd; background: #fafafa; padding: 8px 10px; margin-bottom: 8px; }
         .revision-table { width: 100%; border-collapse: collapse; margin-top: 10px; }
         .revision-table th, .revision-table td { border: none; padding: 8px; text-align: left; }
+        @media print {
+            table, .variable-detail { break-inside: avoid; page-break-inside: avoid; }
+            .title, h4 { break-after: avoid; page-break-after: avoid; }
+        }
     """).strip()
     _FALLBACK_DOCUMENT_TEMPLATE = textwrap.dedent("""\
         <html>
@@ -69,11 +82,13 @@ class ReportTab(BaseTab):
         </html>
     """)
     _FALLBACK_POINT_TEMPLATE = textwrap.dedent("""\
+        <div class="calibration-point">
         $point_title
-        $variable_details
-        $uncertainty_budget
         $calculation_result
+        $uncertainty_budget
         $output_covariance
+        $variable_details
+        </div>
     """)
 
     def __init__(self, parent=None):
@@ -186,6 +201,20 @@ class ReportTab(BaseTab):
 
         return f"<table class=\"{table_classes}\"><tbody>{''.join(rendered_rows)}</tbody></table>"
 
+    def _format_variable_heading_html(self, var_name, var_data):
+        """Format heading with variable name, optional plain definition, and type badge."""
+        parts = [f"<strong>{self._format_variable_name_html(var_name)}</strong>"]
+        raw_def = str((var_data or {}).get('definition', '') or '')
+        plain_def = re.sub(r'!\[[^\]]*\]\([^)]*\)', '', raw_def)
+        plain_def = re.sub(r'\s+', ' ', plain_def).strip()
+        if plain_def:
+            parts.append(f'<span class="variable-definition">— {html_lib.escape(plain_def)}</span>')
+        var_type = (var_data or {}).get('type', '')
+        if var_type:
+            type_label = self.get_uncertainty_type_display(var_type, var_name)
+            parts.append(f'<span class="variable-type-badge">{html_lib.escape(type_label)}</span>')
+        return f'<div class="variable-heading">{"".join(parts)}</div>'
+
     def _format_measurements_table(self, measurements):
         raw = self._to_display_text(measurements, '')
         if not raw:
@@ -205,7 +234,11 @@ class ReportTab(BaseTab):
             ]
             for idx, item in enumerate(items)
         )
-        return self._render_three_line_table(table_rows, header_row_indexes={0})
+        return self._render_three_line_table(
+            table_rows,
+            header_row_indexes={0},
+            table_classes="three-line measurements-table",
+        )
 
     def _format_two_row_table(self, headers, values):
         if not headers or not values or len(headers) != len(values):
@@ -217,8 +250,10 @@ class ReportTab(BaseTab):
         return self._render_three_line_table(rows, header_row_indexes={0})
 
     @staticmethod
-    def _format_description_block(text):
+    def _format_description_block(text, *, omit_empty=False):
         markdown_html = render_markdown_to_html(text or "")
+        if omit_empty and not (markdown_html and markdown_html.strip()):
+            return ""
         body = markdown_html if markdown_html else "-"
         return f'<div class="description-body">{body}</div>'
 
@@ -283,8 +318,7 @@ class ReportTab(BaseTab):
         selection_layout.addStretch()
         main_layout.addLayout(selection_layout)
         # 繝ｬ繝昴・繝郁｡ｨ遉ｺ驛ｨ蛻・
-        self.report_display = QTextEdit()
-        self.report_display.setReadOnly(True)
+        self.report_display = HtmlReportPreview(self)
         self.print_preview = PrintPreview(self)
         self.preview_stack = QStackedWidget()
         self.preview_stack.addWidget(self.report_display)
@@ -586,7 +620,7 @@ class ReportTab(BaseTab):
 
         return (
             f'<div class="subtitle">{self.tr(CORRELATION_MATRIX_INPUT)}</div>'
-            f"{self._render_three_line_table(table_rows, header_row_indexes={0})}"
+            f"{self._render_three_line_table(table_rows, header_row_indexes={0}, table_classes='three-line matrix-table')}"
         )
 
     def generate_report_html(self, equation):
@@ -664,7 +698,7 @@ class ReportTab(BaseTab):
                 if images:
                     definition_images.append((var_name, images))
                     for image in images:
-                        definition = definition.replace(image, '（添付図は表の下）')
+                        definition = definition.replace(image, html_lib.escape(tr_ui('（添付図は表の下）')))
                 uncertainty_type = self.get_uncertainty_type_display(var_data.get('type', ''), var_name)
                 safe_unit = html_lib.escape(str(unit))
                 variable_table_rows.append([
@@ -677,9 +711,15 @@ class ReportTab(BaseTab):
                 f'<div class="title">{self.tr(REPORT_VARIABLE_LIST)}</div>',
                 self._render_three_line_table(variable_table_rows, header_row_indexes={0}),
             ]
+            if definition_images:
+                variable_list_parts.append(f'<div class="subtitle">{html_lib.escape(tr_ui("変数の添付図"))}</div>')
             for name, images in definition_images:
-                variable_list_parts.append('<div><strong>' + self._format_variable_name_html(name) + '</strong></div>')
-                variable_list_parts.append('<div class="description-body">' + '<br/>'.join(images) + '</div>')
+                variable_list_parts.append(
+                    '<div class="variable-detail">'
+                    f'<div class="variable-heading"><strong>{self._format_variable_name_html(name)}</strong></div>'
+                    f'<div class="description-body">{"<br/>".join(images)}</div>'
+                    '</div>'
+                )
             variable_list_html = "\n".join(variable_list_parts)
 
             # 蝗槫ｸｰ繝｢繝・Ν荳隕ｧ繧ｻ繧ｯ繧ｷ繝ｧ繝ｳ
@@ -713,15 +753,16 @@ class ReportTab(BaseTab):
             for idx, point_name in enumerate(point_names):
                 self.value_handler.current_value_index = idx
                 point_title_html = f'<div class="title">{self.tr(REPORT_CALIBRATION_POINT)}: {point_name}</div>'
-                detail_parts = []
+                variable_detail_blocks = []
 
-                # 蜷・､画焚縺ｮ隧ｳ邏ｰ
+                # Per-variable details
                 for var_name in variable_names:
                     if var_name in self.parent.result_variables:
                         continue
+                    item_parts = []
                     try:
                         var_data = get_variable_data(var_name)
-                        detail_parts.append(f"<div><strong>{self._format_variable_name_html(var_name)}</strong></div>")
+                        item_parts.append(self._format_variable_heading_html(var_name, var_data))
                         uncertainty_type = var_data.get('type', '')
                         values_list = var_data.get('values', [])
                         if not isinstance(values_list, list):
@@ -734,9 +775,10 @@ class ReportTab(BaseTab):
                                 from src.utils.input_sources import source_packet
                                 packet = source_packet(self.parent,var_name,idx)
                                 value_item.update(central_value=str(packet['mean']),standard_uncertainty=str(packet['u']),degrees_of_freedom=str(packet['df']))
-                                detail_parts.append(self._format_description_block(tr_ui('入力元：')+packet['label']+'\n'+packet['note']))
+                                item_parts.append(self._format_description_block(tr_ui('入力元：')+packet['label']+'\n'+packet['note']))
                             except Exception as error:
-                                detail_parts.append(self._format_description_block('入力元を評価できません：'+str(error)))
+                                item_parts.append(self._format_description_block(tr_ui('入力元を評価できません：')+str(error)))
+                                variable_detail_blocks.append('<div class="variable-detail">\n' + '\n'.join(item_parts) + '\n</div>')
                                 continue
 
                         unit = self._to_display_text(var_data.get('unit', ''), self.UNIT_PLACEHOLDER)
@@ -746,20 +788,22 @@ class ReportTab(BaseTab):
                         if uncertainty_type == 'A':
                             standard_uncertainty = self._to_display_text(format_zero_safe_str(value_item.get('standard_uncertainty', '-')))
                             degrees_of_freedom = self._to_display_text(value_item.get('degrees_of_freedom', '-'))
-                            detail_parts.append(self._format_two_row_table(
+                            desc_html = self._format_description_block(value_item.get('description', ''), omit_empty=True)
+                            if desc_html:
+                                item_parts.append(desc_html)
+                            item_parts.append(self._format_two_row_table(
                                 [self.tr(REPORT_CENTRAL_VALUE), self.tr(REPORT_UNIT), self.tr(REPORT_STANDARD_UNCERTAINTY), self.tr(REPORT_DOF)],
                                 [central_value, unit, standard_uncertainty, degrees_of_freedom],
                             ))
                             if not value_item.get('input_source'):
-                                detail_parts.append(self._format_measurements_table(value_item.get('measurements', '')))
-                            detail_parts.append(self._format_description_block(value_item.get('description', '')))
+                                item_parts.append(self._format_measurements_table(value_item.get('measurements', '')))
                             if 'evaluation_mode' in value_item and not value_item.get('input_source'):
                                 from src.utils.variable_utils import TYPE_A_MODES
                                 method = tr_ui(TYPE_A_MODES[value_item['evaluation_mode']])
                                 if value_item['evaluation_mode'] == 'pooled':
                                     method += (' / s=' + str(value_item.get('pooled_standard_deviation', '')) +
                                                ' / ν=' + str(value_item.get('pooled_degrees_of_freedom', '')))
-                                detail_parts.append(self._format_description_block(tr_ui('Type A評価：') + method + '\n' +
+                                item_parts.append(self._format_description_block(tr_ui('Type A評価：') + method + '\n' +
                                                                        value_item.get('evaluation_note', '')))
                         elif uncertainty_type == 'B':
                             half_width = self._to_display_text(format_zero_safe_str(value_item.get('half_width', '-')))
@@ -769,22 +813,31 @@ class ReportTab(BaseTab):
                             raw_divisor = value_item.get('divisor', var_data.get('divisor', ''))
                             divisor = self._to_display_text(format_divisor_display(raw_divisor, distribution))
                             degrees_of_freedom = self._to_display_text(value_item.get('degrees_of_freedom', '-'))
-                            detail_parts.append(self._format_two_row_table(
+                            desc_html = self._format_description_block(value_item.get('description', ''), omit_empty=True)
+                            if desc_html:
+                                item_parts.append(desc_html)
+                            item_parts.append(self._format_two_row_table(
                                 [self.tr(REPORT_CENTRAL_VALUE), self.tr(REPORT_UNIT), self.tr(HALF_WIDTH), self.tr(REPORT_DISTRIBUTION), self.tr(DIVISOR), self.tr(REPORT_DOF)],
                                 [central_value, unit, half_width, distribution_label, divisor, degrees_of_freedom],
                             ))
-                            detail_parts.append(self._format_description_block(value_item.get('description', '')))
                         elif uncertainty_type == 'fixed':
-                            detail_parts.append(self._format_two_row_table(
+                            desc_html = self._format_description_block(value_item.get('description', ''), omit_empty=True)
+                            if desc_html:
+                                item_parts.append(desc_html)
+                            item_parts.append(self._format_two_row_table(
                                 [self.tr(REPORT_CENTRAL_VALUE), self.tr(REPORT_UNIT)],
                                 [central_value, unit],
                             ))
-                            detail_parts.append(self._format_description_block(value_item.get('description', '')))
                         else:
-                            detail_parts.append("<div>-</div>")
+                            item_parts.append("<div>-</div>")
                     except Exception:
-                        detail_parts.append(f"<div>-</div>")
-                variable_details_html = "\n".join(detail_parts)
+                        item_parts.append("<div>-</div>")
+                    variable_detail_blocks.append('<div class="variable-detail">\n' + '\n'.join(item_parts) + '\n</div>')
+                variable_details_html = (
+                    f"<h4>{self.tr(REPORT_VARIABLE_DETAILS)}</h4>\n" + "\n".join(variable_detail_blocks)
+                    if variable_detail_blocks
+                    else ""
+                )
 
                 # 荳咲｢ｺ縺九＆縺ｮ繝舌ず繧ｧ繝・ヨ・郁ｨ育ｮ励ち繝悶°繧牙叙蠕暦ｼ・
                 budget_parts = [f'<h4>{self.tr(REPORT_UNCERTAINTY_BUDGET)}</h4>']
@@ -804,6 +857,9 @@ class ReportTab(BaseTab):
                     for i in range(calc_tab.calibration_table.rowCount()):
                         variable_name = calc_tab.calibration_table.item(i, 0).text() if calc_tab.calibration_table.item(i, 0) else '-'
                         unit = self._get_unit(variable_name)
+                        dist_raw = self.value_handler.get_distribution(variable_name) if variable_name else ''
+                        dist_key = get_distribution_translation_key(dist_raw)
+                        dist_display = (self.tr(dist_key) if dist_key else self._to_display_text(dist_raw, '-')) or '-'
                         budget.append({
                             'variable': variable_name,
                             'central_value': self._format_with_unit(
@@ -815,11 +871,7 @@ class ReportTab(BaseTab):
                                 unit,
                             ),
                             'dof': calc_tab.calibration_table.item(i, 3).text() if calc_tab.calibration_table.item(i, 3) else '-',
-                            'distribution': (
-                                self.tr(get_distribution_translation_key(self.value_handler.get_distribution(variable_name)))
-                                if variable_name
-                                else '-'
-                            ) or '-',
+                            'distribution': dist_display,
                             'sensitivity': calc_tab.calibration_table.item(i, 5).text() if calc_tab.calibration_table.item(i, 5) else '-',
                             'contribution': calc_tab.calibration_table.item(i, 6).text() if calc_tab.calibration_table.item(i, 6) else '-',
                             'contribution_rate': calc_tab.calibration_table.item(i, 7).text() if calc_tab.calibration_table.item(i, 7) else '-'
@@ -846,7 +898,11 @@ class ReportTab(BaseTab):
                                 self._build_cell_html(item['contribution']),
                                 self._build_cell_html(item['contribution_rate']),
                             ])
-                        budget_parts.append(self._render_three_line_table(budget_rows, header_row_indexes={0}))
+                        budget_parts.append(self._render_three_line_table(
+                            budget_rows,
+                            header_row_indexes={0},
+                            table_classes="three-line budget-table",
+                        ))
 
                     # Calculation result
                     result_parts.append(f"<h4>{self.tr(REPORT_CALCULATION_RESULT)}</h4>")
@@ -870,14 +926,14 @@ class ReportTab(BaseTab):
                             from src.utils.output_covariance import evaluate_outputs
                             import math
                             names,covariance,correlation = evaluate_outputs(self.parent,idx)
-                            for title,matrix in (('出力間の共分散（行の単位 × 列の単位）',covariance),('出力間の相関係数',correlation)):
-                                covariance_parts.append('<h4>'+title+'</h4>')
+                            for title,matrix in ((tr_ui('出力間の共分散（行の単位 × 列の単位）'),covariance),(tr_ui('出力間の相関係数'),correlation)):
+                                covariance_parts.append('<h4>'+html_lib.escape(title)+'</h4>')
                                 rows = [[self._build_cell_html('','th')]+[self._build_cell_html(name+' ['+self.parent.variable_values[name].get('unit','')+']','th') for name in names]]
                                 for i,name in enumerate(names):
                                     rows.append([self._build_cell_html(name)]+[self._build_cell_html(f'{float(matrix[i,j]):.8g}' if math.isfinite(float(matrix[i,j])) else tr_ui('未定義（u=0）')) for j in range(len(names))])
-                                covariance_parts.append(self._render_three_line_table(rows,header_row_indexes={0}))
+                                covariance_parts.append(self._render_three_line_table(rows,header_row_indexes={0},table_classes="three-line matrix-table"))
                         except Exception as error:
-                            covariance_parts.append(self._format_description_block('出力間の共分散を評価できません：'+str(error)))
+                            covariance_parts.append(self._format_description_block(tr_ui('出力間の共分散を評価できません：')+str(error)))
 
                 point_blocks.append(Template(point_template).safe_substitute(
                     point_title=point_title_html,

@@ -49,6 +49,7 @@ def _create_startup_splash(app: QApplication) -> QSplashScreen:
 
 
 def main():
+    QApplication.setAttribute(Qt.ApplicationAttribute.AA_ShareOpenGLContexts)
     app = QApplication(sys.argv)
     splash = _create_startup_splash(app)
     # Debug only:

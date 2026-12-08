@@ -9,6 +9,45 @@ from PySide6.QtCore import QBuffer, QIODevice
 from PySide6.QtGui import QImage
 
 
+ASSET_REF_PATTERN = re.compile(r'asset:([0-9a-f]{64})')
+
+
+def collect_referenced_image_ids(data):
+    """Collect all SHA-256 image IDs referenced via `asset:<id>` in project data."""
+    referenced = set()
+
+    def _walk(node):
+        if isinstance(node, str):
+            referenced.update(ASSET_REF_PATTERN.findall(node))
+        elif isinstance(node, dict):
+            for key, value in node.items():
+                if key == 'image_assets':
+                    continue
+                _walk(value)
+        elif isinstance(node, (list, tuple)):
+            for item in node:
+                _walk(item)
+
+    _walk(data)
+    return referenced
+
+
+def prune_unreferenced_image_assets(data):
+    """Remove unreferenced entries from `data['image_assets']` and return removed IDs."""
+    if not isinstance(data, dict):
+        return []
+    assets = data.get('image_assets')
+    if not isinstance(assets, dict):
+        return []
+    referenced = collect_referenced_image_ids(data)
+    removed = [ident for ident in list(assets.keys()) if ident not in referenced]
+    for ident in removed:
+        assets.pop(ident, None)
+    if not assets:
+        data.pop('image_assets', None)
+    return removed
+
+
 def import_image(assets, image):
     if image.isNull():
         raise ValueError(tr_ui('画像を読み込めません。'))

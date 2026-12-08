@@ -600,8 +600,11 @@ class MainWindow(QMainWindow):
         self.set_current_file_path(None)
 
     def _write_save_data_to_path(self, file_path):
+        from src.utils.image_assets import prune_unreferenced_image_assets
+
         self.refresh_references()
         data = self.get_save_data()
+        prune_unreferenced_image_assets(data)
         old_dir = Path(self.current_file_path).resolve().parent if self.current_file_path else Path.cwd()
         new_dir = Path(file_path).resolve().parent
         if old_dir != new_dir:
@@ -616,6 +619,7 @@ class MainWindow(QMainWindow):
         if data.get('certificate', {}).get('cmc'):
             self.certificate['cmc'] = data['certificate']['cmc']
         self.external_sources = data.get('external_sources', {})
+        self.image_assets = copy.deepcopy(data.get('image_assets', {}))
         self._saved_snapshot = self._project_snapshot()
         self._dirty = False
         self._remove_recovery()

@@ -504,3 +504,11 @@ WORKFLOW_EN.update({
     'CMCマスタを選択': 'Select CMC master',
     '参照…': 'Browse…',
 })
+WORKFLOW_EN.update({
+    '（添付図は表の下）': '(See attached figure below the table)',
+    '変数の添付図': 'Attached Figures for Variables',
+    '入力元を評価できません：': 'Cannot evaluate input source: ',
+    '出力間の共分散（行の単位 × 列の単位）': 'Output Covariance (row unit × column unit)',
+    '出力間の相関係数': 'Output Correlation Coefficients',
+    '出力間の共分散を評価できません：': 'Cannot evaluate output covariance: ',
+})
