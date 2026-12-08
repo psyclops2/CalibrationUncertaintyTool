@@ -1,0 +1,206 @@
+[
+  {
+    "id": "wika-pressure",
+    "publisher": "WIKA",
+    "kind": "sample",
+    "url": "https://www.wika.com/media/Certificates/India/ce_samplepressurecertificate_en_in.pdf",
+    "accessed": "2026-11-21",
+    "local_file": "sources\\wika-pressure.pdf",
+    "bytes": 561585,
+    "sha256": "3a4138392a5190c52224f56a8c7d2c645813a6cf1bf4e2f3e824f0e70a553be1",
+    "reviewed_pdf_pages": [
+      1,
+      2,
+      3
+    ],
+    "pdf_pages": 3
+  },
+  {
+    "id": "wika-temperature",
+    "publisher": "WIKA",
+    "kind": "sample",
+    "url": "https://www.wika.com/media/Certificates/India/ce_sampletemperaturecertificate_en_in.pdf",
+    "accessed": "2026-11-21",
+    "local_file": "sources\\wika-temperature.pdf",
+    "bytes": 524018,
+    "sha256": "3011a846f4503d8a7bec98788c8ae5a8ab6da80f70a95743c50c9e6f5d60398f",
+    "reviewed_pdf_pages": [
+      1,
+      2,
+      3
+    ],
+    "pdf_pages": 3
+  },
+  {
+    "id": "wika-mass",
+    "publisher": "WIKA",
+    "kind": "sample",
+    "url": "https://www.wika.com/media/Certificates/India/ce_samplemasscertificate_en_in.pdf",
+    "accessed": "2026-11-21",
+    "local_file": "sources\\wika-mass.pdf",
+    "bytes": 479429,
+    "sha256": "b15c25a026eed46fac528176f155d8dc6cbdf0f6d2fc2a893604445ca16b102b",
+    "reviewed_pdf_pages": [
+      1,
+      2,
+      3
+    ],
+    "pdf_pages": 3
+  },
+  {
+    "id": "testo-air-velocity",
+    "publisher": "Testo",
+    "kind": "sample",
+    "url": "https://www.testotis.co.uk/fileadmin/DE/downloads/download-center/en/uk/musterzertifikate/ukas-air-velocity.pdf",
+    "accessed": "2026-11-21",
+    "local_file": "sources\\testo-air-velocity.pdf",
+    "bytes": 275850,
+    "sha256": "cda1aa9f9898de9db6f3640ea4f8fd031ec8bc4d73c597230c24d9c04e4f49ae",
+    "reviewed_pdf_pages": [
+      1,
+      2
+    ],
+    "pdf_pages": 2
+  },
+  {
+    "id": "testo-temperature",
+    "publisher": "Testo",
+    "kind": "sample",
+    "url": "https://www.testotis.co.uk/fileadmin/DE/downloads/download-center/en/uk/musterzertifikate/ukas-immersion-temperature.pdf",
+    "accessed": "2026-11-21",
+    "local_file": "sources\\testo-temperature.pdf",
+    "bytes": 272789,
+    "sha256": "23ac4aca7ded594ec95c9bf15e7afb081fae730282db389d111b7b0505a956af",
+    "reviewed_pdf_pages": [
+      1,
+      2
+    ],
+    "pdf_pages": 2
+  },
+  {
+    "id": "fluke-rf",
+    "publisher": "Fluke",
+    "kind": "sample-2010",
+    "url": "https://s3.amazonaws.com/download.flukecal.com/pub/literature/9010444_ENG_A_W%5B1%5D.pdf",
+    "accessed": "2026-11-21",
+    "local_file": "sources\\fluke-rf.pdf",
+    "bytes": 321319,
+    "sha256": "fd3a748197aba05aecb7c5a25c8ff7dcf523efd3a954b114d83199999685605b",
+    "reviewed_pdf_pages": [
+      1,
+      2,
+      3,
+      4
+    ],
+    "pdf_pages": 50
+  },
+  {
+    "id": "nist-mass-example",
+    "publisher": "NIST",
+    "kind": "illustrative-example-2019",
+    "url": "https://www.nist.gov/system/files/documents/2019/05/14/sop-1-calibration-certificate-sample-app-a-20190506.pdf",
+    "accessed": "2026-11-21",
+    "local_file": "sources\\nist-mass-example.pdf",
+    "bytes": 58399,
+    "sha256": "f8b4e8a61601b82c5dd0c8e7f91754ce1c23cc4c3289fcbbff6d038ca8c4ee4d",
+    "reviewed_pdf_pages": [
+      1,
+      2
+    ],
+    "pdf_pages": 2
+  },
+  {
+    "id": "nist-sop1",
+    "publisher": "NIST",
+    "kind": "guidance-2019",
+    "url": "https://www.nist.gov/system/files/documents/2019/05/13/sop-1-calibration-certificate-preparation-20190506.pdf",
+    "accessed": "2026-11-21",
+    "local_file": "sources\\nist-sop1.pdf",
+    "bytes": 208279,
+    "sha256": "ffe6103eea3f49f870ecee12bd7ad2de6a9fd6925a3e67a2f12eac8f2d6412c0",
+    "reviewed_pdf_pages": [
+      1,
+      2,
+      3,
+      4,
+      5
+    ],
+    "pdf_pages": 10
+  },
+  {
+    "id": "nata-17025-gap",
+    "publisher": "NATA",
+    "kind": "clause-guidance-2018",
+    "url": "https://nata.com.au/files/2021/05/17025-2017-Gap-analysis.pdf",
+    "accessed": "2026-11-21",
+    "local_file": "sources\\nata-17025-gap.pdf",
+    "bytes": 451642,
+    "sha256": "4dd3ed9ab78bbfaba595f67c86124c8c10d42807f8a98cc119ea2f30725d94bb",
+    "reviewed_pdf_pages": [
+      24,
+      25,
+      26,
+      27,
+      28,
+      29,
+      30
+    ],
+    "pdf_pages": 42
+  },
+  {
+    "id": "ilac-p14",
+    "publisher": "ILAC (IAS host)",
+    "kind": "policy-2020",
+    "url": "https://www.iasonline.org/wp-content/uploads/2021/02/ILAC_P14_09_2020.pdf",
+    "accessed": "2026-11-21",
+    "local_file": "sources\\ilac-p14.pdf",
+    "bytes": 575081,
+    "sha256": "78d0d8a834afa1f354546e73f874a589be4bb70fe88d620276ad36fc7b365a8c",
+    "reviewed_pdf_pages": [
+      6,
+      7,
+      8
+    ],
+    "pdf_pages": 14
+  },
+  {
+    "id": "nite-jcrp21",
+    "publisher": "NITE",
+    "kind": "jcss-requirements",
+    "url": "https://www.nite.go.jp/data/000088206.pdf",
+    "accessed": "2026-11-21",
+    "local_file": "sources\\nite-jcrp21.pdf",
+    "bytes": 1098626,
+    "sha256": "75f21940cfe259914c9b3530554f51ef527889f1ddbc0c9ba26822e83d2a2a3b",
+    "reviewed_pdf_pages": [
+      8,
+      9,
+      10,
+      11,
+      28,
+      29,
+      30,
+      31
+    ],
+    "pdf_pages": 43
+  },
+  {
+    "id": "nite-jcif03",
+    "publisher": "NITE",
+    "kind": "electronic-certificate-guidance",
+    "url": "https://www.nite.go.jp/data/000072268.pdf",
+    "accessed": "2026-11-21",
+    "local_file": "sources\\nite-jcif03.pdf",
+    "bytes": 252082,
+    "sha256": "88c1f987bec4287cebeb5f61772aa42bd1f8d376a945f62500ff3ba5dd486428",
+    "reviewed_pdf_pages": [
+      3,
+      4,
+      5,
+      6,
+      7,
+      8
+    ],
+    "pdf_pages": 20
+  }
+]

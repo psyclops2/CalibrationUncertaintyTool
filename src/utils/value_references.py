@@ -4,6 +4,7 @@ import uuid
 from decimal import Decimal, localcontext
 from .calculation_utils import evaluate_formula
 from .config_loader import ConfigLoader
+from .number_formatter import normalize_zero_decimal
 
 TOKEN = re.compile(r"@\{([^{}]+)\}")
 
@@ -147,7 +148,7 @@ def evaluate_half_widths(definitions, variables, window=None):
     results = {}
     names = evaluator.names
     with localcontext() as context:
-        context.prec = ConfigLoader().get_precision()
+        context.prec = ConfigLoader.read_cached().get_precision()
         for ident, rule in definitions["rules"].items():
             name = names.get(ident)
             for index, point in enumerate(definitions["points"]):
@@ -162,7 +163,9 @@ def evaluate_half_widths(definitions, variables, window=None):
                     divisor = evaluator.number(info["values"][index].get("divisor") or info.get("divisor", ""))
                     if divisor <= 0:
                         raise ValueError("除数は0より大きくしてください")
-                    results[(name, index)] = {"value": width, "uncertainty": width / divisor, "error": ""}
+                    norm_width = normalize_zero_decimal(width)
+                    norm_uncertainty = normalize_zero_decimal(width / divisor)
+                    results[(name, index)] = {"value": norm_width, "uncertainty": norm_uncertainty, "error": ""}
                 except Exception as error:
                     results[(name or ident, index)] = {"value": None, "uncertainty": None, "error": str(error)}
     return results

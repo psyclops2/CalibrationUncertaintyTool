@@ -261,3 +261,49 @@ def test_result_variable_selection_is_shared_between_calculation_and_report_tabs
     main_window.report_tab.update_variable_list(main_window.variables, main_window.result_variables)
     assert main_window.selected_result_variable == "result_x"
     assert main_window.report_tab.result_combo.currentText() == "result_x"
+
+
+def test_report_generates_once_per_visit_from_current_project(main_window, monkeypatch):
+    report = main_window.report_tab
+    calls = []
+    generate_html = report.generate_report_html
+
+    def record_generation(equation):
+        calls.append(main_window.current_file_path)
+        return generate_html(equation)
+
+    monkeypatch.setattr(report, "generate_report_html", record_generation)
+    project = main_window.get_save_data()
+    project.update(
+        variables=["output", "reading"],
+        result_variables=["output"],
+        last_equation="output = reading",
+        value_count=2,
+        value_names=["P1", "P2"],
+        variable_values={
+            "output": {"type": "result", "unit": "V", "values": [{}]},
+            "reading": {"type": "A", "unit": "V", "values": [
+                {"evaluation_mode": "sample", "measurements": "1,2", "description": "Initial report input"},
+                {"evaluation_mode": "sample", "measurements": "2,3"},
+            ]},
+        },
+    )
+    assert main_window.load_data(project, show_message=False, file_path="first.cutp")
+    assert calls == []
+    saved = main_window.get_save_data()
+
+    main_window.select_report_tab()
+    assert calls == ["first.cutp"]
+    assert "Initial report input" in report.report_display.toPlainText()
+    assert main_window.get_save_data() == saved
+
+    main_window.tab_widget.setCurrentWidget(main_window.variables_tab)
+    main_window.variable_values["reading"]["values"][0]["description"] = "Updated report input"
+    assert calls == ["first.cutp"]
+    main_window.select_report_tab()
+    assert calls == ["first.cutp", "first.cutp"]
+    assert "Updated report input" in report.report_display.toPlainText()
+
+    assert main_window.load_data(project, show_message=False, file_path="second.cutp")
+    assert calls == ["first.cutp", "first.cutp", "second.cutp"]
+    assert "Initial report input" in report.report_display.toPlainText()

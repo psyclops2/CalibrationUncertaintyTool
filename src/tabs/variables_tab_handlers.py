@@ -5,7 +5,9 @@ from ..utils.app_logger import log_error
 from ..utils.variable_utils import (
     calculate_type_a_uncertainty,
     calculate_type_b_uncertainty,
+    format_divisor_display,
     get_distribution_divisor,
+    parse_divisor_decimal,
     create_empty_value_dict,
     find_variable_item
 )
@@ -417,7 +419,11 @@ class VariablesTabHandlers:
             else:
                 divisor = default_divisor
 
-            self.parent.type_b_widgets['divisor'].setText(divisor)
+            self.parent.type_b_widgets['divisor'].blockSignals(True)
+            try:
+                self.parent.type_b_widgets['divisor'].setText(format_divisor_display(divisor, distribution))
+            finally:
+                self.parent.type_b_widgets['divisor'].blockSignals(False)
             self.parent.type_b_widgets['divisor'].setReadOnly(distribution != NORMAL_DISTRIBUTION)
 
             degrees_of_freedom = self.parent.type_b_widgets['degrees_of_freedom'].text().strip()
@@ -469,7 +475,11 @@ class VariablesTabHandlers:
                 distribution = NORMAL_DISTRIBUTION
             if distribution != NORMAL_DISTRIBUTION:
                 divisor_str = get_distribution_divisor(distribution)
-                self.parent.type_b_widgets['divisor'].setText(divisor_str)
+                self.parent.type_b_widgets['divisor'].blockSignals(True)
+                try:
+                    self.parent.type_b_widgets['divisor'].setText(format_divisor_display(divisor_str, distribution))
+                finally:
+                    self.parent.type_b_widgets['divisor'].blockSignals(False)
             
             # 標準不確かさを計算
             half_width, standard_uncertainty = calculate_type_b_uncertainty(half_width_str, divisor_str)
@@ -507,12 +517,12 @@ class VariablesTabHandlers:
                 
                 if half_width and divisor:
                     try:
-                        half_width = float(half_width)
-                        divisor = float(divisor)
-                        standard_uncertainty = half_width / divisor
+                        half_width_val = float(half_width)
+                        divisor_val = float(parse_divisor_decimal(divisor))
+                        standard_uncertainty = half_width_val / divisor_val
                         self.parent.type_b_widgets['standard_uncertainty'].setText(f"{standard_uncertainty:.15g}")
                         value_info['standard_uncertainty'] = standard_uncertainty
-                    except ValueError:
+                    except Exception:
                         pass
             
         except Exception as e:

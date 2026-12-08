@@ -1,4 +1,4 @@
-﻿import csv
+import csv
 import io
 import os
 import traceback
@@ -8,21 +8,24 @@ import numpy as np
 import html as html_lib
 import textwrap
 import re
-from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QComboBox, 
-                             QPushButton, QFileDialog, QTextEdit, QLabel, QMessageBox)
+from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QComboBox,
+                             QPushButton, QFileDialog, QTextEdit, QLabel, QMessageBox, QStackedWidget)
 from PySide6.QtCore import Qt, Signal, Slot
 from src.utils.equation_handler import EquationHandler
+from src.utils.config_loader import use_calculation_config
 from src.utils.value_handler import ValueHandler
 from src.utils.uncertainty_calculator import UncertaintyCalculator
 from src.tabs.base_tab import BaseTab
 from src.utils.translation_keys import *
-from src.utils.variable_utils import get_distribution_translation_key
+from src.utils.number_formatter import format_zero_safe_str
+from src.utils.variable_utils import format_divisor_display, get_distribution_translation_key
 from src.utils.equation_formatter import EquationFormatter
 from src.utils.app_logger import log_error
 from src.utils.markdown_renderer import render_markdown_to_html
 from src.utils.image_assets import embed_report_images
 from src.utils.quantity_notation import format_quantity_name
 from src.utils.ui_translation import tr_ui
+from src.widgets.print_preview import PrintPreview
 
 class ReportTab(BaseTab):
     UNIT_PLACEHOLDER = '-'
@@ -118,6 +121,13 @@ class ReportTab(BaseTab):
     def _build_cell_html(text, tag="td"):
         return f"<{tag}>{html_lib.escape(str(text))}</{tag}>"
 
+    @staticmethod
+    def _build_coverage_factor_cell_html(text, tag="td"):
+        escaped = html_lib.escape(str(text))
+        if escaped.endswith(" k"):
+            escaped = f"{escaped[:-1]}<i>k</i>"
+        return f"<{tag}>{escaped}</{tag}>"
+
     def _format_variable_name_html(self, name):
         """Format variable name like V_ref_stability to V<sub>ref_stability</sub>."""
         return format_quantity_name(str(name),getattr(self.parent,'model_notation','legacy'))
@@ -190,16 +200,33 @@ class ReportTab(BaseTab):
 
     def retranslate_ui(self):
         """Retranslate UI text."""
+        self.document_label.setText(tr_ui('文書の種類'))
+        self.document_type.setItemText(0, tr_ui('不確かさ計算手順書'))
+        self.document_type.setItemText(1, tr_ui('校正証明書'))
+        for button, label in zip(self.certificate_buttons, (tr_ui('証明書情報…'), tr_ui('結果表の設定…'))):
+            button.setText(label)
+        self.browser_button.setText(tr_ui('ブラウザーで確認'))
+        self.print_preview.retranslate_ui()
         self.result_label.setText(self.tr(RESULT_VARIABLE) + ":")
         self.generate_button.setText(self.tr(GENERATE_REPORT))
-        self.save_button.setText(self.tr(SAVE_REPORT))
+        self.save_button.setText(tr_ui('HTMLを保存') if self.document_type.currentData() == 'certificate' else self.tr(SAVE_REPORT))
         # 繝ｬ繝昴・繝医ｒ蜀咲函謌舌＠縺ｦ陦ｨ遉ｺ繧呈峩譁ｰ
-        self.generate_report(show_errors=False)
+        self.update_report_if_current(show_errors=False)
         
     def setup_ui(self):
         """Set up UI widgets."""
 
         main_layout = QVBoxLayout()
+        document_row = QHBoxLayout()
+        self.document_label = QLabel(tr_ui('文書の種類')); document_row.addWidget(self.document_label)
+        self.document_type = QComboBox()
+        self.document_type.addItem(tr_ui('不確かさ計算手順書'), 'procedure')
+        self.document_type.addItem(tr_ui('校正証明書'), 'certificate'); document_row.addWidget(self.document_type)
+        self.certificate_buttons = []
+        for index, title in enumerate((tr_ui('証明書情報…'), tr_ui('結果表の設定…'))):
+            button = QPushButton(title); button.clicked.connect(lambda _=False, page=index: self.edit_certificate(page))
+            document_row.addWidget(button); self.certificate_buttons.append(button); button.hide()
+        document_row.addStretch(); main_layout.addLayout(document_row)
         
         # 驕ｸ謚樣Κ蛻・・繝ｬ繧､繧｢繧ｦ繝・
         selection_layout = QHBoxLayout()
@@ -220,16 +247,70 @@ class ReportTab(BaseTab):
         self.save_button = QPushButton(self.tr(SAVE_REPORT))
         self.save_button.clicked.connect(self.save_report)
         selection_layout.addWidget(self.save_button)
+        self.browser_button = QPushButton(tr_ui('ブラウザーで確認'))
+        self.browser_button.clicked.connect(self.open_certificate_browser); self.browser_button.hide()
+        selection_layout.addWidget(self.browser_button)
         
         selection_layout.addStretch()
         main_layout.addLayout(selection_layout)
-        
         # 繝ｬ繝昴・繝郁｡ｨ遉ｺ驛ｨ蛻・
         self.report_display = QTextEdit()
         self.report_display.setReadOnly(True)
-        main_layout.addWidget(self.report_display)
+        self.print_preview = PrintPreview(self)
+        self.preview_stack = QStackedWidget()
+        self.preview_stack.addWidget(self.report_display)
+        self.preview_stack.addWidget(self.print_preview)
+        main_layout.addWidget(self.preview_stack)
         
         self.setLayout(main_layout)
+        self.document_type.currentIndexChanged.connect(self.change_document_type)
+
+    def change_document_type(self, *_):
+        certificate = self.document_type.currentData() == 'certificate'
+        self.result_label.setVisible(not certificate); self.result_combo.setVisible(not certificate)
+        for button in self.certificate_buttons: button.setVisible(certificate)
+        self.browser_button.setVisible(certificate)
+        if not certificate:
+            self.print_preview.clear()
+            self.preview_stack.setCurrentWidget(self.report_display)
+        self.save_button.setText(tr_ui('HTMLを保存') if certificate else self.tr(SAVE_REPORT))
+        self._last_generated_html = None
+        self.generate_report(show_errors=False)
+
+    def edit_certificate(self, page=0):
+        from src.dialogs.certificate_dialog import CertificateDialog
+        dialog = CertificateDialog(self.parent, page)
+        if dialog.exec():
+            self.parent.uncertainty_calculation_tab.refresh_cmc_comparison()
+            self.generate_report(show_errors=False)
+
+    def certificate_html(self, *, require_identity=True):
+        from src.utils.certificate import render_certificate
+        if not self.parent.certificate:
+            raise ValueError(tr_ui('証明書情報と結果表を設定してください。'))
+        with use_calculation_config():
+            project_path = self.parent.current_file_path
+            base_dir = Path(project_path).resolve().parent if project_path else None
+            return render_certificate(self.parent.get_save_data(), require_identity=require_identity, base_dir=base_dir)
+
+    def show_certificate_error(self, error):
+        self._last_generated_html = None
+        self.print_preview.clear()
+        self.preview_stack.setCurrentWidget(self.report_display)
+        self.report_display.setPlainText(tr_ui('証明書を生成できません：{0}').format(str(error)))
+
+    def open_certificate_browser(self):
+        import tempfile
+        from PySide6.QtCore import QUrl
+        from PySide6.QtGui import QDesktopServices
+        try:
+            markup = self.certificate_html(require_identity=False)
+            if not hasattr(self, '_certificate_browser_path'):
+                handle, path = tempfile.mkstemp(suffix='.html', prefix='calibration-certificate-')
+                os.close(handle); self._certificate_browser_path = path
+            Path(self._certificate_browser_path).write_text(markup, encoding='utf-8')
+            QDesktopServices.openUrl(QUrl.fromLocalFile(self._certificate_browser_path))
+        except Exception as error: self.show_certificate_error(error)
 
         
     def update_variable_list(self, variables=None, result_variables=None):
@@ -265,9 +346,6 @@ class ReportTab(BaseTab):
                 self.result_combo.setCurrentIndex(0)
             self.result_combo.blockSignals(False)
 
-            # 繝ｬ繝昴・繝医・譖ｴ譁ｰ
-            self.update_report()
-            
         except Exception as e:
             self.result_combo.blockSignals(False)
             log_error(f"螟画焚繝ｪ繧ｹ繝域峩譁ｰ繧ｨ繝ｩ繝ｼ: {str(e)}", details=traceback.format_exc())
@@ -309,23 +387,34 @@ class ReportTab(BaseTab):
             
     def generate_report(self, *, show_errors=True):
         """Generate and display report HTML."""
+        if self.document_type.currentData() == 'certificate':
+            try:
+                markup = self.certificate_html(require_identity=False)
+                self._last_generated_html = markup
+                self.preview_stack.setCurrentWidget(self.print_preview)
+                self.print_preview.set_html(markup)
+            except Exception as error: self.show_certificate_error(error)
+            return
         try:
 
             
             # 驕ｸ謚槭＆繧後◆險育ｮ礼ｵ先棡螟画焚繧貞叙蠕・
             result_var = self.result_combo.currentText()
             if not result_var:
-
+                self._last_generated_html = ""
+                self.report_display.clear()
                 return
                 
             # 驕ｸ謚槭＆繧後◆險育ｮ礼ｵ先棡螟画焚縺ｮ蠑上ｒ蜿門ｾ・
             equation = self.equation_handler.get_target_equation(result_var)
             if not equation:
-
+                self._last_generated_html = ""
+                self.report_display.clear()
                 return
                 
             # 繝ｬ繝昴・繝医・HTML繧堤函謌・
-            html = self.generate_report_html(equation)
+            with use_calculation_config():
+                html = self.generate_report_html(equation)
             self._last_generated_html = html
             
             # 繝ｬ繝昴・繝医ｒ陦ｨ遉ｺ
@@ -477,7 +566,7 @@ class ReportTab(BaseTab):
                 table_classes="three-line doc-table",
             )
 
-            html = textwrap.dedent(f"""
+            parts = [textwrap.dedent(f"""
                 <html>
                 <head>
                     <meta charset="utf-8">
@@ -494,9 +583,9 @@ class ReportTab(BaseTab):
                     <div class="description-body">{description_display}</div>
                     <div class="title">{self.tr(REPORT_MODEL_EQUATION)}</div>
                     <div class="equation">{self.equation_formatter.format_equation(model_equation)}</div>
-                """).strip()
+                """).strip()]
 
-            html += self._build_correlation_matrix_html()
+            parts.append(self._build_correlation_matrix_html())
 
             # 螟画焚荳隕ｧ繝・・繝悶Ν
             variable_table_rows = [[
@@ -540,11 +629,11 @@ class ReportTab(BaseTab):
                     f"<td>{definition}</td>",
                     f"<td>{uncertainty_type}</td>",
                 ])
-            html += f'<div class="title">{self.tr(REPORT_VARIABLE_LIST)}</div>'
-            html += self._render_three_line_table(variable_table_rows, header_row_indexes={0})
+            parts.append(f'<div class="title">{self.tr(REPORT_VARIABLE_LIST)}</div>')
+            parts.append(self._render_three_line_table(variable_table_rows, header_row_indexes={0}))
             for name, images in definition_images:
-                html += '<div><strong>' + self._format_variable_name_html(name) + '</strong></div>'
-                html += '<div class="description-body">' + '<br/>'.join(images) + '</div>'
+                parts.append('<div><strong>' + self._format_variable_name_html(name) + '</strong></div>')
+                parts.append('<div class="description-body">' + '<br/>'.join(images) + '</div>')
 
             # 蝗槫ｸｰ繝｢繝・Ν荳隕ｧ繧ｻ繧ｯ繧ｷ繝ｧ繝ｳ
             point_names = getattr(self.parent, 'value_names', [])
@@ -554,12 +643,15 @@ class ReportTab(BaseTab):
                 if result_index >= 0:
                     if hasattr(calc_tab.result_combo, 'blockSignals'):
                         calc_tab.result_combo.blockSignals(True)
-                    calc_tab.result_combo.setCurrentIndex(result_index)
-                    if hasattr(calc_tab.result_combo, 'blockSignals'):
-                        calc_tab.result_combo.blockSignals(False)
+                    try:
+                        calc_tab.result_combo.setCurrentIndex(result_index)
+                    finally:
+                        if hasattr(calc_tab.result_combo, 'blockSignals'):
+                            calc_tab.result_combo.blockSignals(False)
                 if hasattr(calc_tab, 'on_result_changed'):
                     calc_tab.on_result_changed(result_var)
 
+            formatted_equation = None
             original_point_index = getattr(self.parent, 'current_value_index', 0)
             original_calc_point_index = None
             original_calc_combo_index = None
@@ -570,7 +662,7 @@ class ReportTab(BaseTab):
 
             for idx, point_name in enumerate(point_names):
                 self.value_handler.current_value_index = idx
-                html += f'<div class="title">{self.tr(REPORT_CALIBRATION_POINT)}: {point_name}</div>'
+                parts.append(f'<div class="title">{self.tr(REPORT_CALIBRATION_POINT)}: {point_name}</div>')
 
                 # 蜷・､画焚縺ｮ隧ｳ邏ｰ
                 for var_name in variable_names:
@@ -578,7 +670,7 @@ class ReportTab(BaseTab):
                         continue
                     try:
                         var_data = get_variable_data(var_name)
-                        html += f"<div><strong>{self._format_variable_name_html(var_name)}</strong></div>"
+                        parts.append(f"<div><strong>{self._format_variable_name_html(var_name)}</strong></div>")
                         uncertainty_type = var_data.get('type', '')
                         values_list = var_data.get('values', [])
                         if not isinstance(values_list, list):
@@ -591,58 +683,59 @@ class ReportTab(BaseTab):
                                 from src.utils.input_sources import source_packet
                                 packet = source_packet(self.parent,var_name,idx)
                                 value_item.update(central_value=str(packet['mean']),standard_uncertainty=str(packet['u']),degrees_of_freedom=str(packet['df']))
-                                html += self._format_description_block(tr_ui('入力元：')+packet['label']+'\n'+packet['note'])
+                                parts.append(self._format_description_block(tr_ui('入力元：')+packet['label']+'\n'+packet['note']))
                             except Exception as error:
-                                html += self._format_description_block('入力元を評価できません：'+str(error))
+                                parts.append(self._format_description_block('入力元を評価できません：'+str(error)))
                                 continue
 
                         unit = self._to_display_text(var_data.get('unit', ''), self.UNIT_PLACEHOLDER)
-                        central_value = self._to_display_text(value_item.get('central_value', '-'))
+                        central_value = self._to_display_text(format_zero_safe_str(value_item.get('central_value', '-')))
                         central_with_unit = f"{html_lib.escape(central_value)} {html_lib.escape(unit)}"
 
                         if uncertainty_type == 'A':
-                            standard_uncertainty = self._to_display_text(value_item.get('standard_uncertainty', '-'))
+                            standard_uncertainty = self._to_display_text(format_zero_safe_str(value_item.get('standard_uncertainty', '-')))
                             degrees_of_freedom = self._to_display_text(value_item.get('degrees_of_freedom', '-'))
-                            html += self._format_two_row_table(
+                            parts.append(self._format_two_row_table(
                                 [self.tr(REPORT_CENTRAL_VALUE), self.tr(REPORT_UNIT), self.tr(REPORT_STANDARD_UNCERTAINTY), self.tr(REPORT_DOF)],
                                 [central_value, unit, standard_uncertainty, degrees_of_freedom],
-                            )
+                            ))
                             if not value_item.get('input_source'):
-                                html += self._format_measurements_table(value_item.get('measurements', ''))
-                            html += self._format_description_block(value_item.get('description', ''))
+                                parts.append(self._format_measurements_table(value_item.get('measurements', '')))
+                            parts.append(self._format_description_block(value_item.get('description', '')))
                             if 'evaluation_mode' in value_item and not value_item.get('input_source'):
                                 from src.utils.variable_utils import TYPE_A_MODES
                                 method = tr_ui(TYPE_A_MODES[value_item['evaluation_mode']])
                                 if value_item['evaluation_mode'] == 'pooled':
                                     method += (' / s=' + str(value_item.get('pooled_standard_deviation', '')) +
                                                ' / ν=' + str(value_item.get('pooled_degrees_of_freedom', '')))
-                                html += self._format_description_block(tr_ui('Type A評価：') + method + '\n' +
-                                                                       value_item.get('evaluation_note', ''))
+                                parts.append(self._format_description_block(tr_ui('Type A評価：') + method + '\n' +
+                                                                       value_item.get('evaluation_note', '')))
                         elif uncertainty_type == 'B':
-                            half_width = self._to_display_text(value_item.get('half_width', '-'))
+                            half_width = self._to_display_text(format_zero_safe_str(value_item.get('half_width', '-')))
                             distribution = var_data.get('distribution', '')
                             distribution_key = get_distribution_translation_key(distribution)
                             distribution_label = self.tr(distribution_key) if distribution_key else self._to_display_text(distribution, '-')
-                            divisor = self._to_display_text(value_item.get('divisor', var_data.get('divisor', '-')))
+                            raw_divisor = value_item.get('divisor', var_data.get('divisor', ''))
+                            divisor = self._to_display_text(format_divisor_display(raw_divisor, distribution))
                             degrees_of_freedom = self._to_display_text(value_item.get('degrees_of_freedom', '-'))
-                            html += self._format_two_row_table(
+                            parts.append(self._format_two_row_table(
                                 [self.tr(REPORT_CENTRAL_VALUE), self.tr(REPORT_UNIT), self.tr(HALF_WIDTH), self.tr(REPORT_DISTRIBUTION), self.tr(DIVISOR), self.tr(REPORT_DOF)],
                                 [central_value, unit, half_width, distribution_label, divisor, degrees_of_freedom],
-                            )
-                            html += self._format_description_block(value_item.get('description', ''))
+                            ))
+                            parts.append(self._format_description_block(value_item.get('description', '')))
                         elif uncertainty_type == 'fixed':
-                            html += self._format_two_row_table(
+                            parts.append(self._format_two_row_table(
                                 [self.tr(REPORT_CENTRAL_VALUE), self.tr(REPORT_UNIT)],
                                 [central_value, unit],
-                            )
-                            html += self._format_description_block(value_item.get('description', ''))
+                            ))
+                            parts.append(self._format_description_block(value_item.get('description', '')))
                         else:
-                            html += "<div>-</div>"
+                            parts.append("<div>-</div>")
                     except Exception:
-                        html += f"<div>-</div>"
+                        parts.append(f"<div>-</div>")
 
                 # 荳咲｢ｺ縺九＆縺ｮ繝舌ず繧ｧ繝・ヨ・郁ｨ育ｮ励ち繝悶°繧牙叙蠕暦ｼ・
-                html += f'<h4>{self.tr(REPORT_UNCERTAINTY_BUDGET)}</h4>'
+                parts.append(f'<h4>{self.tr(REPORT_UNCERTAINTY_BUDGET)}</h4>')
                 if calc_tab:
                     if hasattr(calc_tab, 'value_handler'):
                         calc_tab.value_handler.current_value_index = idx
@@ -699,25 +792,24 @@ class ReportTab(BaseTab):
                                 self._build_cell_html(item['contribution']),
                                 self._build_cell_html(item['contribution_rate']),
                             ])
-                        html += self._render_three_line_table(budget_rows, header_row_indexes={0})
+                        parts.append(self._render_three_line_table(budget_rows, header_row_indexes={0}))
 
                     # 險育ｮ礼ｵ先棡
-                    html += f"<h4>{self.tr(REPORT_CALCULATION_RESULT)}</h4>"
+                    parts.append(f"<h4>{self.tr(REPORT_CALCULATION_RESULT)}</h4>")
+                    if formatted_equation is None:
+                        formatted_equation = self.equation_formatter.format_equation(equation)
                     result_rows = [
                         [self._build_cell_html(self.tr(REPORT_ITEM), "th"), self._build_cell_html(self.tr(REPORT_VALUE), "th")],
-                        [self._build_cell_html(self.tr(REPORT_EQUATION)), f"<td>{self.equation_formatter.format_equation(equation)}</td>"],
+                        [self._build_cell_html(self.tr(REPORT_EQUATION)), f"<td>{formatted_equation}</td>"],
                         [self._build_cell_html(self.tr(REPORT_CENTRAL_VALUE)), self._build_cell_html(calc_tab.central_value_label.text())],
                         [self._build_cell_html(self.tr(REPORT_COMBINED_UNCERTAINTY)), self._build_cell_html(calc_tab.standard_uncertainty_label.text())],
                         [self._build_cell_html(self.tr(REPORT_EFFECTIVE_DOF)), self._build_cell_html(calc_tab.effective_degrees_of_freedom_label.text())],
-                        [self._build_cell_html(self.tr(REPORT_COVERAGE_FACTOR)), self._build_cell_html(calc_tab.coverage_factor_label.text())],
+                        [self._build_coverage_factor_cell_html(self.tr(REPORT_COVERAGE_FACTOR)), self._build_cell_html(calc_tab.coverage_factor_label.text())],
                         [self._build_cell_html(self.tr(REPORT_EXPANDED_UNCERTAINTY)), self._build_cell_html(calc_tab.expanded_uncertainty_label.text())],
                     ]
-                    if hasattr(calc_tab, 'coverage_method_label'):
-                        result_rows.append([self._build_cell_html(tr_ui('包含方法・採用根拠')),
-                                            self._build_cell_html(calc_tab.coverage_method_label.text())])
-                    html += self._render_three_line_table(result_rows, header_row_indexes={0})
+                    parts.append(self._render_three_line_table(result_rows, header_row_indexes={0}))
                     if hasattr(calc_tab,'evaluation_note_label') and calc_tab.evaluation_note_label.text():
-                        html += self._format_description_block(calc_tab.evaluation_note_label.text())
+                        parts.append(self._format_description_block(calc_tab.evaluation_note_label.text()))
                     point_value = self.parent.variable_values.get(result_var,{}).get('values',[])
                     if idx < len(point_value) and point_value[idx].get('include_output_covariance',False):
                         try:
@@ -725,13 +817,13 @@ class ReportTab(BaseTab):
                             import math
                             names,covariance,correlation = evaluate_outputs(self.parent,idx)
                             for title,matrix in (('出力間の共分散（行の単位 × 列の単位）',covariance),('出力間の相関係数',correlation)):
-                                html += '<h4>'+title+'</h4>'
+                                parts.append('<h4>'+title+'</h4>')
                                 rows = [[self._build_cell_html('','th')]+[self._build_cell_html(name+' ['+self.parent.variable_values[name].get('unit','')+']','th') for name in names]]
                                 for i,name in enumerate(names):
                                     rows.append([self._build_cell_html(name)]+[self._build_cell_html(f'{float(matrix[i,j]):.8g}' if math.isfinite(float(matrix[i,j])) else tr_ui('未定義（u=0）')) for j in range(len(names))])
-                                html += self._render_three_line_table(rows,header_row_indexes={0})
+                                parts.append(self._render_three_line_table(rows,header_row_indexes={0}))
                         except Exception as error:
-                            html += self._format_description_block('出力間の共分散を評価できません：'+str(error))
+                            parts.append(self._format_description_block('出力間の共分散を評価できません：'+str(error)))
 
             self.value_handler.current_value_index = original_point_index
             if calc_tab and hasattr(calc_tab, 'value_handler') and original_calc_point_index is not None:
@@ -741,13 +833,15 @@ class ReportTab(BaseTab):
             if calc_tab and hasattr(calc_tab, 'value_combo') and original_calc_combo_index is not None:
                 if hasattr(calc_tab.value_combo, 'blockSignals'):
                     calc_tab.value_combo.blockSignals(True)
-                calc_tab.value_combo.setCurrentIndex(original_calc_combo_index)
-                if hasattr(calc_tab.value_combo, 'blockSignals'):
-                    calc_tab.value_combo.blockSignals(False)
+                try:
+                    calc_tab.value_combo.setCurrentIndex(original_calc_combo_index)
+                finally:
+                    if hasattr(calc_tab.value_combo, 'blockSignals'):
+                        calc_tab.value_combo.blockSignals(False)
             if calc_tab and hasattr(calc_tab, 'calculate_sensitivity_coefficients'):
                 calc_tab.calculate_sensitivity_coefficients(equation)
 
-            html += f'<div class="title">{self.tr(REPORT_REVISION_HISTORY)}</div>'
+            parts.append(f'<div class="title">{self.tr(REPORT_REVISION_HISTORY)}</div>')
             revision_table_rows = [[
                 self._build_cell_html(self.tr(REVISION_VERSION), "th"),
                 self._build_cell_html(self.tr(REVISION_DESCRIPTION), "th"),
@@ -768,18 +862,18 @@ class ReportTab(BaseTab):
                     ])
             else:
                 revision_table_rows.append([f"<td colspan=\"6\">-</td>"])
-            html += self._render_three_line_table(
+            parts.append(self._render_three_line_table(
                 revision_table_rows,
                 header_row_indexes={0},
                 table_classes="three-line revision-table",
-            )
+            ))
 
-            html += """
+            parts.append("""
             </div>
             </body>
             </html>
-            """
-            return embed_report_images(html, getattr(self.parent, 'image_assets', {}))
+            """)
+            return embed_report_images(''.join(parts), getattr(self.parent, 'image_assets', {}))
 
         except Exception as e:
             log_error(f"HTML逕滓・繧ｨ繝ｩ繝ｼ: {str(e)}", details=traceback.format_exc())
@@ -812,13 +906,14 @@ class ReportTab(BaseTab):
             })
         return rows
 
-    def update_report(self):
-        """Refresh report when selection is available."""
-        if self.result_combo.count() > 0:
-            self.generate_report()
-        else:
-            self._last_generated_html = ""
-            self.report_display.clear()
+    def update_report_if_current(self, *, show_errors=True):
+        """Refresh the preview when the report tab is selected."""
+        if self.parent.tab_widget.currentWidget() is self:
+            self.update_report(show_errors=show_errors)
+
+    def update_report(self, *, show_errors=True):
+        """Regenerate the report from the current project."""
+        self.generate_report(show_errors=show_errors)
 
     def save_html_to_file(self, html, file_name):
         """Save report HTML to file."""
@@ -846,6 +941,13 @@ class ReportTab(BaseTab):
 
     def save_report(self):
         """Save current report HTML."""
+        if self.document_type.currentData() == 'certificate':
+            try: html = self.certificate_html(require_identity=True)
+            except Exception as error:
+                self.show_certificate_error(error); return
+            file_name, _ = QFileDialog.getSaveFileName(self, self.tr(SAVE_REPORT_DIALOG_TITLE), '', 'HTML File (*.html)')
+            if file_name: self.save_html_to_file(html, file_name)
+            return
         html = self._last_generated_html or self.report_display.toHtml()
         file_name, _ = QFileDialog.getSaveFileName(self, self.tr(SAVE_REPORT_DIALOG_TITLE), "", "HTML File (*.html);;All Files (*)")
         if file_name:

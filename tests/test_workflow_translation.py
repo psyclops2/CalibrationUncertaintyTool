@@ -5,6 +5,7 @@ import xml.etree.ElementTree as ET
 
 import pytest
 from PySide6.QtCore import QCoreApplication, QTranslator, Qt
+from PySide6.QtWidgets import QStyleOptionViewItem, QTabWidget
 from src.dialogs.coverage_dialog import CoverageDialog
 from src.dialogs.type_a_evaluation_dialog import TypeAEvaluationDialog
 from src.dialogs.measurement_table_dialog import MeasurementTableDialog
@@ -78,6 +79,108 @@ def test_reference_editor_and_picker_use_compiled_language(window,compiled_catal
         finally:app.removeTranslator(translator)
 
 
+def test_external_point_attributes_and_model_functions_switch_languages(window, compiled_catalogs, monkeypatch):
+    from src.dialogs.external_binding_dialog import ExternalBindingDialog
+    from src.dialogs.external_sources_dialog import ExternalSourcesDialog
+    from src.dialogs.model_functions_dialog import ModelFunctionsDialog
+    data = {
+        'last_equation': 'Y = V_on',
+        'variables': ['Y', 'V_on'],
+        'result_variables': ['Y'],
+        'value_names': ['P1'],
+        'value_count': 1,
+        'current_value_index': 0,
+        'value_references': {
+            'version': 1,
+            'points': ['pt1'],
+            'variables': {'Y': 'q_y', 'V_on': 'q_von'},
+            'values': {},
+            'rules': {},
+        },
+        'point_attributes': {
+            'pt1': {'DUT Range': '10 V', 'DCV group': 'positive'},
+        },
+        'external_sources': {
+            'src1': {'name': 'Measurements', 'format': 'csv', 'path': 'measurements.csv', 'encoding': 'utf-8'},
+        },
+        'external_bindings': {
+            'V_on': {
+                'source_id': 'src1',
+                'mode': 'series',
+                'value_column': 'Reading',
+                'filters': [
+                    {'column': 'Range', 'op': '==', 'point_attr': 'DUT Range'},
+                ],
+            },
+        },
+        'model_functions': {
+            'tc_emf': {
+                'argument': 't',
+                'expression': 't * 0.04',
+                'input_unit': 'degC',
+                'output_unit': 'mV',
+                'lower': '-200',
+                'upper': '1200',
+                'tolerance': '1e-6',
+            },
+        },
+        'variable_values': {
+            'Y': {'unit': 'V', 'type': 'result', 'values': [{}]},
+            'V_on': {
+                'unit': 'V',
+                'type': 'A',
+                'values': [{'central_value': '1', 'standard_uncertainty': '0.1', 'degrees_of_freedom': '4'}],
+            },
+        },
+    }
+    from PySide6.QtWidgets import QMessageBox
+    monkeypatch.setattr(QMessageBox, 'critical', lambda *args, **kwargs: QMessageBox.Ok)
+    assert window.load_data(data, show_message=False)
+    before = window.get_save_data()
+    opened = []
+    monkeypatch.setattr(ModelFunctionsDialog, 'exec', lambda dialog: opened.append(dialog.windowTitle()))
+    app = QCoreApplication.instance()
+    for language, expected in (
+        ('en', ('Point Attributes', 'DUT range', 'Positive', 'Define functions…', 'Model functions')),
+        ('ja', ('校正点の属性', '被校正器レンジ', '正', '関数を定義…', 'モデル関数')),
+    ):
+        translator = QTranslator()
+        assert translator.load(str(compiled_catalogs / f'{language}.qm'))
+        app.installTranslator(translator)
+        monkeypatch.setattr(window.language_manager, 'current_language', language)
+        try:
+            window.retranslate_ui()
+            dialog = ExternalSourcesDialog(window)
+            tabs = dialog.findChild(QTabWidget)
+            assert tabs.tabText(2) == expected[0]
+            columns = dialog.attribute_columns()
+            assert dialog.attributes_table.horizontalHeaderItem(columns.index('DUT Range') + 1).text() == expected[1]
+            column = columns.index('DCV group') + 1
+            row = next(i for i in range(dialog.attributes_table.rowCount())
+                       if dialog.attributes_table.item(i, column).text() == 'positive')
+            option = QStyleOptionViewItem()
+            dialog.attributes_table.itemDelegate().initStyleOption(option, dialog.attributes_table.model().index(row, column))
+            assert option.text == expected[2]
+            assert dialog.configuration()['point_attributes'] == before['point_attributes']
+            binding = before['external_bindings']['V_on']
+            sources = dialog.collect_sources()
+            editor = ExternalBindingDialog(dialog, 'V_on', 'A', sources, columns, binding)
+            row = next(i for i, rule in enumerate(binding['filters']) if rule.get('point_attr') == 'DUT Range')
+            assert editor.filters.cellWidget(row, 3).currentText() == expected[1]
+            assert editor.configuration()['filters'] == binding['filters']
+            assert editor.filters.cellWidget(row, 0).currentText() == binding['filters'][row]['column']
+            editor.reject()
+            dialog.reject()
+            assert window.model_functions_action in window.tools_menu.actions()
+            assert window.model_functions_action.text() == window.model_equation_tab.model_functions_button.text() == expected[3]
+            window.model_functions_action.trigger()
+            window.model_equation_tab.model_functions_button.click()
+            assert opened[-2:] == [expected[4], expected[4]]
+            assert window.get_save_data() == before
+        finally:
+            app.removeTranslator(translator)
+
+
 def test_runtime_language_switch_updates_added_controls_without_changing_model(window,compiled_catalogs):
     data={'last_equation':'Y=x','variables':['Y','x'],'result_variables':['Y'],'value_names':['利用者の点名'],
         'variable_values':{'Y':{'type':'result','values':[{}]},'x':{'type':'A','values':[{
@@ -104,10 +207,10 @@ def test_runtime_language_switch_updates_added_controls_without_changing_model(w
                 assert window.document_info_tab.revision_table.horizontalHeaderItem(1).text()=='Changes'
                 assert window.variables_tab.definition_input.insert_image_button.text()=='Insert image…'
                 assert window.uncertainty_calculation_tab.approximation_button.text()=='Check first-order approximation'
-                assert window.monte_carlo_tab.save_trial_button.text()=='Save trial results…'
+                assert window.monte_carlo_tab.save_trial_button.text()=='Save comparison…'
                 assert window.references_action.text()=='Reference value'
                 coverage=CoverageDialog({'method':'student','probability':.95},window)
-                assert coverage.windowTitle()=='Coverage method (current result and calibration point)'
+                assert coverage.windowTitle()=='Expanded uncertainty settings'
                 assert coverage.method.currentText().startswith('Calculate from coverage probability')
                 evaluation=TypeAEvaluationDialog(data['variable_values']['x']['values'][0],window)
                 assert evaluation.mode.currentText()=='Enter evaluated statistics'

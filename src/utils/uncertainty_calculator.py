@@ -106,7 +106,7 @@ class UncertaintyCalculator:
     def get_t_value(self, degrees_of_freedom):
         """t分布表から95%信頼区間のt値を取得"""
         # t分布表を設定ファイルから取得
-        config = ConfigLoader()
+        config = ConfigLoader.read_cached()
         t_table = config.get_t_values()
         
         try:

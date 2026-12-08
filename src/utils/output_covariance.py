@@ -2,7 +2,6 @@
 import numpy as np
 import sympy as sp
 from .equation_handler import EquationHandler
-from .model_expression import parse_expression, variable_names
 from .value_handler import ValueHandler
 from .input_sources import statistical_state
 
@@ -17,8 +16,9 @@ def evaluate_outputs(window, point, results=None):
         if not equation:
             raise ValueError(f'結果の式がありません: {result}')
         rhs = equation.split('=',1)[1]
-        names.update(variable_names(rhs))
-        expressions.append(parse_expression(rhs))
+        local_names = equations.get_variables_from_equation(equation)
+        names.update(local_names)
+        expressions.append(equations.parse_rhs(rhs, local_names, result)[1])
     names = sorted(names)
     handler = ValueHandler(window,point)
     values = {sp.Symbol(name, real=True): float(handler.get_central_value(name)) for name in names}

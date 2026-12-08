@@ -26,7 +26,7 @@ def evaluate_formula(formula, variables=None):
         if variables is None:
             variables = {}
 
-        config = ConfigLoader()
+        config = ConfigLoader.read_cached()
         precision = config.get_precision()
         getcontext().prec = precision
 

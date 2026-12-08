@@ -1,10 +1,12 @@
 import copy
 from decimal import Decimal
+from types import SimpleNamespace
 
 import pytest
 from PySide6.QtWidgets import QApplication
 from src.main_window import MainWindow
 from src.utils.value_references import ReferenceEvaluator, evaluate_half_widths, validate_references
+from src.utils.value_handler import ValueHandler
 from src.dialogs.value_references_dialog import ValueReferencesDialog
 from src.dialogs.parameter_formula_dialog import ParameterFormulaDialog
 
@@ -30,6 +32,33 @@ def test_point_aware_ppm_and_source_changes(model):
     assert evaluate_half_widths(data,variables)['e',0]['value'] == Decimal('0.000130')
     data['values']['a']['expression'] = '40'
     assert evaluate_half_widths(data,variables)['e',0]['value'] == Decimal('0.000210')
+
+
+def test_point_read_revalidates_after_type_a_evaluation_changes_an_input():
+    measured = {'evaluation_mode': 'sample', 'measurements': '1,3', 'central_value': '0'}
+    referenced = {'standard_uncertainty': '0'}
+    calls = []
+
+    def refresh_references():
+        calls.append(measured['central_value'])
+        referenced['standard_uncertainty'] = measured['central_value']
+
+    window = SimpleNamespace(
+        refresh_references=refresh_references,
+        variable_values={
+            'measured': {'type': 'A', 'values': [measured]},
+            'referenced': {'type': 'B', 'values': [referenced]},
+        },
+    )
+    handler = ValueHandler(window)
+    with handler.read_calibration_point():
+        assert handler.get_central_value('measured') == '2'
+        assert handler.get_standard_uncertainty('referenced') == '2'
+        assert handler.get_degrees_of_freedom('measured') == '1'
+        assert calls == ['0', '2']
+
+    measured['central_value'] = '3'
+    assert handler.get_standard_uncertainty('referenced') == '3'
 
 
 @pytest.mark.parametrize('expression', ['@{value:a}', '@{value:missing}', '1/0','-1','NaN','__import__("os")'])

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from fractions import Fraction
+import re
 from typing import Dict, List, Optional, Tuple
 
 
@@ -27,7 +28,29 @@ DERIVED_UNIT_EXPRESSIONS = {
     "lm": "cd",
     "degC": "K",
     "digC": "K",
+    "rad": "1",
+    "sr": "1",
+    "Bq": "1/s",
+    "Gy": "J/kg",
+    "Sv": "J/kg",
+    "kat": "mol/s",
+    "g": "kg",
+    "L": "m^3",
+    "l": "m^3",
+    "t": "kg",
+    "min": "s",
+    "h": "s",
+    "d": "s",
+    "B": "1",
+    "Np": "1",
 }
+
+# Dimension analysis ignores scale factors. Resolve complete symbols first,
+# then allow exactly one prefix; mass prefixes attach to g, never to kg.
+# BIPM SI Brochure, sections 3 and 4; u is an ASCII alias for micro.
+SI_PREFIXES = ('da', 'Q', 'R', 'Y', 'Z', 'E', 'P', 'T', 'G', 'M', 'k', 'h',
+               'd', 'c', 'm', 'µ', 'μ', 'u', 'n', 'p', 'f', 'a', 'z', 'y', 'r', 'q')
+PREFIXABLE_UNITS = (set(BASE_UNITS) | set(DERIVED_UNIT_EXPRESSIONS)) - {'kg', 'min', 'h', 'd', 'digC'}
 
 DIMENSIONLESS_SYMBOLS = {"", "1", "-", "—"}
 
@@ -68,6 +91,8 @@ def format_dimension(dimension: Optional[Dimension]) -> str:
         return "*".join(positive_terms) if positive_terms else "1"
     numerator = "*".join(positive_terms) if positive_terms else "1"
     denominator = "*".join(negative_terms)
+    if len(negative_terms) > 1:
+        denominator = f'({denominator})'
     return f"{numerator}/{denominator}"
 
 
@@ -76,7 +101,7 @@ def _format_term(base: str, exponent: Fraction) -> str:
         return base
     if exponent.denominator == 1:
         return f"{base}^{exponent.numerator}"
-    return f"{base}^{exponent.numerator}/{exponent.denominator}"
+    return f"{base}^({exponent.numerator}/{exponent.denominator})"
 
 
 def _add_dimensions(left: Dimension, right: Dimension, sign: int = 1) -> Dimension:
@@ -96,8 +121,10 @@ class _UnitExpressionParser:
             .replace("°C", "degC")
             .replace("·", "*")
             .replace("⋅", "*")
-            .replace(" ", "")
         )
+        # A space between unit symbols is multiplication: m s is not ms.
+        normalized = re.sub(r'(?<=[\wµμΩ)])\s+(?=[\wµμΩ(])', '*', normalized)
+        normalized = re.sub(r'\s+', '', normalized)
         self.tokens = self._tokenize(normalized)
         self.index = 0
 
@@ -119,7 +146,7 @@ class _UnitExpressionParser:
             if current:
                 tokens.append("".join(current))
                 current = []
-            if char in {"*", "/", "^", "(", ")"}:
+            if char in {"*", "/", "^", "(", ")", "+", "-"}:
                 tokens.append(char)
                 continue
             raise UnitParseError(f"Unsupported character '{char}' in unit expression '{self.original_text}'.")
@@ -142,8 +169,7 @@ class _UnitExpressionParser:
         result = self._parse_factor()
         if self._peek() == "^":
             self._next()
-            exponent_token = self._next()
-            exponent = self._parse_exponent(exponent_token)
+            exponent = self._parse_exponent()
             powered: Dimension = {}
             for base, base_power in result.items():
                 powered[base] = base_power * exponent
@@ -165,29 +191,44 @@ class _UnitExpressionParser:
         if token.isdigit():
             return {}
 
-        if token in BASE_UNITS:
-            return {token: Fraction(1)}
-
-        derived = DERIVED_UNIT_EXPRESSIONS.get(token)
-        if derived is not None:
-            return parse_unit_expression(derived)
+        dimension = self._named_unit(token)
+        if dimension is not None:
+            return dimension
+        for prefix in SI_PREFIXES:
+            if token.startswith(prefix):
+                unit = token[len(prefix):]
+                if unit in PREFIXABLE_UNITS:
+                    return self._named_unit(unit)
 
         raise UnitParseError(f"Unknown unit '{token}' in unit expression '{self.original_text}'.")
 
-    def _parse_exponent(self, token: Optional[str]) -> Fraction:
+    @staticmethod
+    def _named_unit(token: str) -> Optional[Dimension]:
+        if token in BASE_UNITS:
+            return {token: Fraction(1)}
+        derived = DERIVED_UNIT_EXPRESSIONS.get(token)
+        return None if derived is None else parse_unit_expression(derived)
+
+    def _parse_exponent(self) -> Fraction:
+        parenthesized = self._peek() == '('
+        if parenthesized:
+            self._next()
+        token = self._next()
+        if token in ('+', '-'):
+            token += self._next() or ''
         if token is None:
             raise UnitParseError(f"Missing exponent in unit expression '{self.original_text}'.")
-        if "/" in token:
-            try:
-                numerator, denominator = token.split("/", 1)
-                return Fraction(int(numerator), int(denominator))
-            except (ValueError, ZeroDivisionError):
-                raise UnitParseError(
-                    f"Invalid fractional exponent '{token}' in unit expression '{self.original_text}'."
-                )
         try:
+            if parenthesized and self._peek() == '/':
+                self._next()
+                denominator = self._next()
+                if denominator in ('+', '-'):
+                    denominator += self._next() or ''
+                token += '/' + (denominator or '')
+            if parenthesized and self._next() != ')':
+                raise ValueError()
             return Fraction(token)
-        except ValueError:
+        except (ValueError, ZeroDivisionError):
             raise UnitParseError(f"Invalid exponent '{token}' in unit expression '{self.original_text}'.")
 
     def _peek(self) -> Optional[str]:

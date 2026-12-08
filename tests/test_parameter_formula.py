@@ -160,7 +160,7 @@ def test_local_formula_reuses_editor_without_changing_base_manual_inputs(window)
 
 
 def test_voltage_sample_uses_named_parameters_only(window):
-    from examples.voltage_comparison.build_sample import make_project
+    from examples.verification.voltage_comparison.build_sample import make_project
     data = make_project()
     assert len(data['value_references']['values']) == 5
     assert all(e.get('parameter_owner') for e in data['value_references']['values'].values())

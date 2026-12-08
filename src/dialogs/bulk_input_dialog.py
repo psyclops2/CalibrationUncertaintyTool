@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
+from src.utils.number_formatter import normalize_zero_decimal
 from src.utils.translation_keys import (
     BULK_INPUT_APPLY,
     BULK_INPUT_CANCEL,
@@ -268,7 +269,8 @@ class BulkInputDialog(QDialog):
                     half_width_dec = self._parse_decimal_or_raise(half_width, row_label, point_name)
                     divisor_dec = self._parse_decimal_or_raise(str(divisor), row_label, point_name)
                     if divisor_dec != 0:
-                        value_info["standard_uncertainty"] = str(half_width_dec / divisor_dec)
+                        std_u = normalize_zero_decimal(half_width_dec / divisor_dec)
+                        value_info["standard_uncertainty"] = str(std_u)
 
             self.main_window.variable_values[var_name] = var_info
 

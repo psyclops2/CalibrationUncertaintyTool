@@ -40,10 +40,10 @@ Qt関連6パッケージで見つかった原文ファイルは `LicenseRef-Qt-C
 
 | ローカルの資料 | 権利・確認内容 | 今回の扱い |
 |---|---|---|
-| `examples/ea402/sources/EA-4-02-M-2022.pdf` | EAが著作権を保有。本文に再販売目的のコピー禁止の表示 | 再配布条件を本体MITと混同しないため、原本PDFを配布対象から外す |
-| `examples/gum/sources/JCGM_100_2008_E.pdf` | JCGMの著作物。複製・翻訳等の許可に関する条件を記載 | 公開コピーの許諾記録がないため原本PDFを配布対象から外す |
-| `examples/euramet19/sources/euramet-cg19.pdf` | EURAMETの著作物。抜粋・改変版・翻訳等に条件を記載 | 原本PDFを配布対象から外す。サンプルの独自説明図と区別する |
-| `docs/参考_GUM Workbench_User Manual.pdf` | © 2017 Metrodata GmbH。公開ダウンロードが存在しても、本プロジェクトからの再配布許諾とは別 | ローカル参照用。原本PDFを配布対象から外す |
+| `docs/reference-sources/EA-4-02-M-2022.pdf` | EAが著作権を保有。本文に再販売目的のコピー禁止の表示 | 再配布条件を本体MITと混同しないため、原本PDFを配布対象から外す |
+| `docs/reference-sources/JCGM_100_2008_E.pdf` | JCGMの著作物。複製・翻訳等の許可に関する条件を記載 | 公開コピーの許諾記録がないため原本PDFを配布対象から外す |
+| `docs/reference-sources/euramet-cg19.pdf` | EURAMETの著作物。抜粋・改変版・翻訳等に条件を記載 | 原本PDFを配布対象から外す。サンプルの独自説明図と区別する |
+| `docs/reference-sources/参考_GUM Workbench_User Manual.pdf` | © 2017 Metrodata GmbH。公開ダウンロードが存在しても、本プロジェクトからの再配布許諾とは別 | ローカル参照用。原本PDFを配布対象から外す |
 
 ファイル自体は削除していない。外部資料を公開する許諾が既に存在する場合は、その記録と対象範囲を確認して扱いを見直せる。
 

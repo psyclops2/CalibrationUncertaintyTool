@@ -10,3 +10,5 @@
 - JCGM 100:2008：[BIPMの文献案内](https://www.bipm.org/en/doi/10.59161/jcgm100-2008e)、[著作権条件](https://www.iso.org/sites/JCGM/GUM/JCGM100/C045315e-html/C045315e_FILES/MAIN_C045315e/Copyright_e.html)
 - EURAMET cg-19 v4.1：[公式資料](https://www.euramet.org/Media/docs/Publications/calguides/I-CAL-GUI-019_Calibration_Guide_No._19_web.pdf)。本サンプルの図は独自に作図した説明図であり、原図の切り抜きではありません。
 
+
+- EURAMET cg-21 v3.0 (02/2024)：[公式資料](https://www.euramet.org/Media/docs/Publications/calguides/I-CAL-GUI-021_Calibration_Guideline_No._21_web.pdf)。数値入力に基づく独自計算モデルと独自説明図を収録。原文本文・表・図版の転載および原本PDFの同梱は行っていません。

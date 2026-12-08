@@ -3,9 +3,9 @@ import sympy as sp
 from .model_expression import parse_expression
 
 
-def find_zero_sensitivity_products(expression, central_values, uncertainties):
+def find_zero_sensitivity_products(expression, central_values, uncertainties, model_functions=None):
     symbols = {name: sp.Symbol(name, real=True) for name in central_values}
-    expr = parse_expression(expression, symbols)
+    expr = parse_expression(expression, symbols, model_functions)
     substitutions = {symbols[name]: sp.Float(str(value), 28) for name, value in central_values.items()}
     active = [name for name in symbols if float(uncertainties.get(name, 0)) > 0]
     derivatives = {name: sp.diff(expr, symbols[name]) for name in active}

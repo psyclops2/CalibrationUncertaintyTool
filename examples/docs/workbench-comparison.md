@@ -37,7 +37,7 @@ Workbenchの式は原式に`uat`という別の入力を加えている。uatの
 
 ## S5・S7（追加資料）
 
-提供資料は`C:/Users/psycl/Desktop/S05_1.pdf`、`S05_2.pdf`（2001年）、`S07.pdf`（2007年）。入力・式・結果の掲載値を読み、結果ページは描画でも確認した。[検証スクリプト](../verify_workbench_reports.py)はWorkbench条件を一時的に設定して実際のToolで計算し、手計算用の独立した分散・自由度の式と照合する。[結果JSON](../workbench-verification.json)に未丸め値を保存する。既存のEAサンプルは上書きしない。
+提供資料は`C:/Users/psycl/Desktop/S05_1.pdf`、`S05_2.pdf`（2001年）、`S07.pdf`（2007年）。入力・式・結果の掲載値を読み、結果ページは描画でも確認した。[検証スクリプト](../verification/verify_workbench_reports.py)はWorkbench条件を一時的に設定して実際のToolで計算し、手計算用の独立した分散・自由度の式と照合する。`tmp/example-verification/workbench-verification.json` に未丸め値を保存する。既存のEAサンプルは上書きしない。
 
 | 対象 | 同条件のTool計算 | Workbench掲載値 |
 |---|---|---|

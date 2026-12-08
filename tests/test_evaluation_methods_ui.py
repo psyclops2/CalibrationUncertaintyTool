@@ -23,8 +23,7 @@ def window():
 def project():
     return dict(last_equation='y=x', variables=['y', 'x'], result_variables=['y'],
                 value_names=['first', 'second'], value_count=2, variable_values={
-        'y': dict(type='result', unit='kg', values=[
-            {'coverage': {'method': 'ea'}}, {'coverage': {'method': 'manual', 'k': '1.65', 'note': 'source approximation'}}]),
+        'y': dict(type='result', unit='kg', coverage={'method': 'ea', 'note': 'source approximation'}, values=[{}, {}]),
         'x': dict(type='A', unit='kg', values=[
             dict(evaluation_mode='pooled', measurements='10,30,20',
                  pooled_standard_deviation='25', pooled_degrees_of_freedom='inf'),
@@ -41,7 +40,7 @@ def test_methods_survive_save_reload_and_point_switch(window):
     assert window.calculation_results['y']['first']['coverage_factor'] == 2
     assert Decimal(window.variable_values['x']['values'][0]['standard_uncertainty']) == Decimal(25)/Decimal(3).sqrt()
     tab.on_value_changed(1)
-    assert window.calculation_results['y']['second']['coverage_factor'] == 1.65
+    assert window.calculation_results['y']['second']['coverage_factor'] == 2
     window.report_tab.result_combo.setCurrentText('y')
     report = window.report_tab.generate_report_html('y=x')
     assert 'source approximation' in report

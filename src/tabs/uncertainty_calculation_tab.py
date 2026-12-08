@@ -1,21 +1,26 @@
-﻿from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel,
+from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel,
                              QComboBox, QTableWidget, QTableWidgetItem, QHeaderView,
                              QGroupBox, QFormLayout, QDoubleSpinBox,
                              QAbstractItemView, QPushButton, QDialog)
 from PySide6.QtCore import Qt, Signal, Slot
+from pathlib import Path
 import traceback
 
+from src.utils.cmc import CertificateCMC, expanded_uncertainties, reported_coverage_factor
 from src.utils.equation_handler import EquationHandler
+from src.utils.config_loader import use_calculation_config
 from src.utils.ui_translation import tr_ui
 from src.utils.value_handler import ValueHandler
 from src.utils.uncertainty_calculator import UncertaintyCalculator
 from src.utils.number_formatter import (
     format_central_value_with_uncertainty,
+    format_effective_degrees_of_freedom,
     format_standard_uncertainty,
     format_expanded_uncertainty,
     format_contribution_rate,
     format_coverage_factor,
     format_number_str,
+    format_zero_safe_str,
 )
 from src.tabs.base_tab import BaseTab
 from src.utils.translation_keys import *
@@ -109,6 +114,8 @@ class UncertaintyCalculationTab(BaseTab):
         self.effective_degrees_of_freedom_label.setText('--')
         self.coverage_factor_label.setText('--')
         self.expanded_uncertainty_label.setText('--')
+        self.cmc_comparison_group.hide()
+        self._last_budget_error_message = None
         self.warning_label.clear()
         self.warning_label.hide()
         if hasattr(self, 'approximation_label'):
@@ -131,8 +138,12 @@ class UncertaintyCalculationTab(BaseTab):
 
     def retranslate_ui(self):
         self.overview_button.setText(tr_ui('全校正点の結果一覧'))
-        self.coverage_settings_button.setText(tr_ui('包含係数の評価方法…'))
+        self.coverage_settings_button.setText(tr_ui('拡張不確かさの設定…'))
         self.coverage_method_caption.setText(tr_ui('包含方法'))
+        self.cmc_comparison_group.setTitle(tr_ui('CMCとの比較'))
+        self.cmc_caption.setText(tr_ui('適用CMC'))
+        self.reported_uncertainty_caption.setText(tr_ui('採用した拡張不確かさ'))
+        self.reported_coverage_caption.setText(tr_ui('採用した包含係数'))
         self.output_covariance_button.setText(tr_ui('結果どうしの相関…'))
         self.approximation_button.setText(tr_ui('一次近似を点検'))
         if self.approximation_label.text() in ('一次近似：未点検','First-order approximation: not checked'):
@@ -233,7 +244,7 @@ class UncertaintyCalculationTab(BaseTab):
         
         # 値の選択
         self.value_combo = QComboBox()
-        self.value_combo.currentIndexChanged.connect(self.on_value_changed)
+        self.value_combo.currentIndexChanged.connect(self.on_point_selected)
         self.calibration_point_label = QLabel(self.tr(CALIBRATION_POINT) + ":")
         result_layout.addWidget(self.calibration_point_label)
         result_layout.addWidget(self.value_combo)
@@ -331,7 +342,7 @@ class UncertaintyCalculationTab(BaseTab):
         result_display_layout.addRow(self.coverage_factor_text, self.coverage_factor_label)
         self.coverage_method_label = QLabel('')
         self.coverage_method_label.setWordWrap(True)
-        self.coverage_settings_button = QPushButton(tr_ui('包含係数の評価方法…'))
+        self.coverage_settings_button = QPushButton(tr_ui('拡張不確かさの設定…'))
         self.coverage_settings_button.clicked.connect(self.edit_coverage_settings)
         self.coverage_method_caption = QLabel(tr_ui('包含方法'))
         result_display_layout.addRow(self.coverage_method_caption, self.coverage_method_label)
@@ -341,6 +352,22 @@ class UncertaintyCalculationTab(BaseTab):
         self.expanded_uncertainty_label = QLabel("")
         self.expanded_uncertainty_text = QLabel(self.tr(EXPANDED_UNCERTAINTY) + ":")
         result_display_layout.addRow(self.expanded_uncertainty_text, self.expanded_uncertainty_label)
+        self.cmc_comparison_group = QGroupBox(tr_ui('CMCとの比較'))
+        cmc_layout = QFormLayout(self.cmc_comparison_group)
+        self.cmc_caption = QLabel(tr_ui('適用CMC'))
+        self.reported_uncertainty_caption = QLabel(tr_ui('採用した拡張不確かさ'))
+        self.reported_coverage_caption = QLabel(tr_ui('採用した包含係数'))
+        self.cmc_label = QLabel()
+        self.reported_uncertainty_label = QLabel()
+        self.reported_coverage_label = QLabel()
+        self.cmc_status_label = QLabel()
+        self.cmc_status_label.setWordWrap(True)
+        cmc_layout.addRow(self.cmc_caption, self.cmc_label)
+        cmc_layout.addRow(self.reported_uncertainty_caption, self.reported_uncertainty_label)
+        cmc_layout.addRow(self.reported_coverage_caption, self.reported_coverage_label)
+        cmc_layout.addRow(self.cmc_status_label)
+        self.cmc_comparison_group.hide()
+        result_display_layout.addRow(self.cmc_comparison_group)
         
         self.result_display_group.setLayout(result_display_layout)
         self.warning_label = QLabel("")
@@ -376,9 +403,9 @@ class UncertaintyCalculationTab(BaseTab):
         
     def update_result_combo(self):
         """計算結果の選択肢を更新"""
+        self.result_combo.blockSignals(True)
         try:
             current_text = self.result_combo.currentText()
-            self.result_combo.blockSignals(True)
             self.result_combo.clear()
             
             # 親ウィンドウから計算結果変数を取得
@@ -407,31 +434,53 @@ class UncertaintyCalculationTab(BaseTab):
                     self.result_combo.setCurrentIndex(index)
             if self.result_combo.currentIndex() < 0 and self.result_combo.count() > 0:
                 self.result_combo.setCurrentIndex(0)
-
-            self.result_combo.blockSignals(False)
                 
         except Exception as e:
             log_error(f"計算結果選択肢更新エラー: {str(e)}", details=traceback.format_exc())
+        finally:
+            self.result_combo.blockSignals(False)
         
+    def point_indices(self, result):
+        references = getattr(self.parent, 'value_references', None) or {}
+        points = references.get('points', []) or []
+        attributes = getattr(self.parent, 'point_attributes', None) or {}
+        result_id = (references.get('variables', {}) or {}).get(result)
+        indices = []
+        for index, _ in enumerate(getattr(self.parent, 'value_names', [])):
+            fields = attributes.get(points[index], {}) if index < len(points) else {}
+            if not isinstance(fields, dict):
+                fields = {}
+            related_raw = fields.get('Related results') or ''
+            related = [item.strip() for item in str(related_raw).split(',') if item.strip()]
+            result_quantity = fields.get('Result quantity')
+            if result_quantity in (None, '', result_id) or (result_id is not None and result_id in related):
+                indices.append(index)
+        return indices
+
     def update_value_combo(self):
         """校正点の選択肢を更新"""
+        self.value_combo.blockSignals(True)
         try:
-            self.value_combo.blockSignals(True)
             self.value_combo.clear()
             
             value_names = getattr(self.parent, 'value_names', [])
-            for name in value_names:
-                self.value_combo.addItem(name)
+            for index in self.point_indices(self.result_combo.currentText()):
+                self.value_combo.addItem(value_names[index], index)
 
             current_index = getattr(self.parent, 'current_value_index', 0)
-            if isinstance(current_index, int) and 0 <= current_index < len(value_names):
-                self.value_combo.setCurrentIndex(current_index)
-            elif self.value_combo.count() > 0:
-                self.value_combo.setCurrentIndex(0)
-            self.value_combo.blockSignals(False)
+            row = self.value_combo.findData(current_index)
+            self.value_combo.setCurrentIndex(row if row >= 0 else 0)
+            # Rebuilding the selector suppresses currentIndexChanged; keep its
+            # displayed selection and the calculation/edit target in sync.
+            selected_index = self.value_combo.currentData()
+            if selected_index is not None:
+                self.value_handler.current_value_index = selected_index
+                self.parent.current_value_index = selected_index
                 
         except Exception as e:
             log_error(f"校正点選択肢更新エラー: {str(e)}", details=traceback.format_exc())
+        finally:
+            self.value_combo.blockSignals(False)
             
     def on_result_changed(self, result_var):
         """計算結果が変更されたときの処理"""
@@ -441,6 +490,7 @@ class UncertaintyCalculationTab(BaseTab):
         try:
             if self.parent and hasattr(self.parent, 'set_selected_result_variable'):
                 self.parent.set_selected_result_variable(result_var)
+            self.update_value_combo()
             # 選択された計算結果変数の式を取得
             equation = self.equation_handler.get_target_equation(result_var)
             if not equation:
@@ -455,6 +505,12 @@ class UncertaintyCalculationTab(BaseTab):
             self.warning_label.setText(str(e))
             self.warning_label.show()
             
+    def on_point_selected(self, row):
+        if row >= 0:
+            index = self.value_combo.itemData(row)
+            if index is not None:
+                self.on_value_changed(index)
+
     def on_value_changed(self, index):
         """校正点が変更されたときの処理"""
         if index < 0:
@@ -488,12 +544,9 @@ class UncertaintyCalculationTab(BaseTab):
 
     
     def current_coverage_settings(self, result=None):
+        from src.utils.coverage import output_coverage_settings
         result = result or self.result_combo.currentText()
-        values = self.parent.variable_values.get(result, {}).get('values', [])
-        index = self.value_handler.current_value_index
-        if 0 <= index < len(values):
-            return values[index].get('coverage', {'method': 'legacy'})
-        return {'method': 'legacy'}
+        return output_coverage_settings(self.parent.variable_values.get(result, {}))
 
     def show_output_covariance(self):
         from src.dialogs.output_covariance_dialog import OutputCovarianceDialog
@@ -515,7 +568,7 @@ class UncertaintyCalculationTab(BaseTab):
                      if name in self.parent.variable_values]
             values = {name: self.value_handler.get_central_value(name) for name in names}
             uncertainties = {name: self.value_handler.get_standard_uncertainty(name) or 0 for name in names}
-            pairs = find_zero_sensitivity_products(expression, values, uncertainties)
+            pairs = find_zero_sensitivity_products(expression, values, uncertainties, self.equation_handler.model_functions)
             if pairs:
                 terms = '、'.join(' × '.join(pair) for pair in pairs)
                 self.approximation_label.setText(tr_ui('一次感度が0でも二次の寄与があり得る項：') + terms +
@@ -530,15 +583,77 @@ class UncertaintyCalculationTab(BaseTab):
         result = self.result_combo.currentText()
         if not result:
             return
-        dialog = CoverageDialog(self.current_coverage_settings(), self)
+        from src.utils.coverage import output_coverage_settings
+        info = self.parent.variable_values[result]
+        dialog = CoverageDialog(output_coverage_settings(info), self)
         if dialog.exec():
             self.parent.ensure_variable_initialized(result, is_result=True)
-            index = self.value_handler.current_value_index
-            self.parent.variable_values[result]['values'][index]['coverage'] = dialog.settings
+            info = self.parent.variable_values[result]
+            info['coverage'] = dialog.settings
+            self.parent.calculation_results.pop(result, None)
             self.on_result_changed(result)
+            # A coverage edit changes both calculation documents and
+            # certificates, even when their previously generated view is hidden.
+            if hasattr(self.parent, 'report_tab'):
+                self.parent.report_tab.update_report()
 
     def calculate_sensitivity_coefficients(self, equation):
         """感度係数を計算して表示"""
+        with use_calculation_config(), self.value_handler.read_calibration_point():
+            self._calculate_sensitivity_coefficients(equation)
+
+    def refresh_cmc_comparison(self):
+        name = self.result_combo.currentText()
+        index = self.value_handler.current_value_index
+        self.cmc_comparison_group.hide()
+        if not 0 <= index < len(self.parent.value_names):
+            return
+        point_name = self.parent.value_names[index]
+        calculation = getattr(self.parent, 'calculation_results', {}).get(name, {}).get(point_name)
+        if not calculation:
+            return
+        config = getattr(self.parent, 'certificate', None) or {'info': {}, 'sections': []}
+        references = getattr(self.parent, 'value_references', None) or {}
+        point_ids = references.get('points', [])
+        point_id = point_ids[index] if index < len(point_ids) else None
+        attributes = getattr(self.parent, 'point_attributes', None) or {}
+        point_attrs = attributes.get(point_id)
+        if not config.get('cmc') and (not isinstance(point_attrs, dict) or 'cmc' not in point_attrs):
+            return
+        project = dict(point_attributes=attributes, value_references=references,
+                       result_variables=self.parent.result_variables)
+        path = getattr(self.parent, 'current_file_path', None)
+        policy = CertificateCMC(project, config, Path(path).resolve().parent if path else None)
+        if not policy.enabled:
+            return
+
+        result = dict(
+            U=calculation['expanded_uncertainty'], k=calculation['coverage_factor'],
+            coverage_probability=calculation['coverage_probability'],
+            unit=self.parent.variable_values[name].get('unit', ''), coverage_error='',
+        )
+        self.cmc_label.setText('--')
+        self.cmc_label.setToolTip('')
+        self.reported_uncertainty_label.setText('--')
+        self.reported_coverage_label.setText('--')
+        self.cmc_status_label.clear()
+        try:
+            if result['U'] is not None:
+                cmc, audit = policy.resolve_result(name, point_id, result)
+                _, reported = expanded_uncertainties(result, cmc)
+                if cmc is not None:
+                    self.cmc_label.setText(self._format_with_unit(str(cmc.normalize()), result['unit']))
+                if audit:
+                    self.cmc_label.setToolTip(f"{audit['rule_id']} ({audit['revision']})")
+                reported_text = str(reported.normalize()) if cmc is not None else format_expanded_uncertainty(reported)
+                self.reported_uncertainty_label.setText(self._format_with_unit(reported_text, result['unit']))
+                self.reported_coverage_label.setText(format_coverage_factor(reported_coverage_factor(result, cmc), result.get('coverage')))
+        except ValueError as error:
+            self.cmc_status_label.setText(tr_ui('CMCを照合できません：{0}').format(error))
+        self.cmc_status_label.setVisible(bool(self.cmc_status_label.text()))
+        self.cmc_comparison_group.show()
+
+    def _calculate_sensitivity_coefficients(self, equation):
         # If we're already updating, skip to prevent recursion
         if self._updating_table:
             return
@@ -575,7 +690,7 @@ class UncertaintyCalculationTab(BaseTab):
             budget_issues = []
             point_name = self.parent.value_names[self.value_handler.current_value_index]
             zero_denominator_terms = detect_zero_denominator_terms(
-                right_side, variables, self.value_handler
+                right_side, variables, self.value_handler, self.equation_handler.model_functions
             )
             zero_denominator_hint = build_zero_denominator_hint(zero_denominator_terms)
 
@@ -616,12 +731,15 @@ class UncertaintyCalculationTab(BaseTab):
                     degrees_of_freedom_list.append(0)
                     continue
 
-                self._set_display_only_item(i, 1, str(central_value), unit)
+                self._set_display_only_item(i, 1, format_zero_safe_str(central_value), unit)
 
                 # 標準不確かさ
                 standard_uncertainty = self.value_handler.get_standard_uncertainty(var)
-                standard_uncertainty_display = format_standard_uncertainty(standard_uncertainty)
-                self._set_display_only_item(i, 2, standard_uncertainty_display, unit)
+                if standard_uncertainty is None or (isinstance(standard_uncertainty, str) and standard_uncertainty.strip() == ""):
+                    self._set_display_only_item(i, 2, "--", unit)
+                else:
+                    standard_uncertainty_display = format_standard_uncertainty(standard_uncertainty)
+                    self._set_display_only_item(i, 2, standard_uncertainty_display, unit)
                 
                 # 自由度
                 degrees_of_freedom = self.value_handler.get_degrees_of_freedom(var)
@@ -715,8 +833,8 @@ class UncertaintyCalculationTab(BaseTab):
                 
                 effective_df = source_effective_df(covariance, gradient, source_groups, source_dfs)
                 self.effective_degrees_of_freedom_label.setText(
-                    tr_ui('未評価') if effective_df is None else '∞' if effective_df >= 1e100 else format_number_str(float(effective_df)))
-                from src.utils.coverage import coverage_description
+                    tr_ui('未評価') if effective_df is None else format_effective_degrees_of_freedom(effective_df))
+                from src.utils.coverage import coverage_description, coverage_probability
                 coverage_settings = self.current_coverage_settings(result_var)
                 coverage_error = ''
                 try:
@@ -726,7 +844,7 @@ class UncertaintyCalculationTab(BaseTab):
                     coverage_error = str(error)
                 self.coverage_method_label.setText(coverage_description(coverage_settings))
                 expanded_uncertainty = coverage_factor*result_standard_uncertainty if coverage_factor is not None else None
-                self.coverage_factor_label.setText('--' if coverage_factor is None else format_coverage_factor(coverage_factor))
+                self.coverage_factor_label.setText('--' if coverage_factor is None else format_coverage_factor(coverage_factor, coverage_settings))
                 self.expanded_uncertainty_label.setText('--' if expanded_uncertainty is None else self._format_with_unit(
                     format_expanded_uncertainty(expanded_uncertainty), result_unit))
                 central_value_display = (format_number_str(result_central_value) if expanded_uncertainty is None else
@@ -775,7 +893,9 @@ class UncertaintyCalculationTab(BaseTab):
                     'coverage_factor': coverage_factor,
                     'expanded_uncertainty': expanded_uncertainty,
                     'coverage_settings': dict(coverage_settings),
+                    'coverage_probability': coverage_probability(coverage_settings) if coverage_factor is not None else None,
                 }
+                self.refresh_cmc_comparison()
                 # --- ここまで ---
 
                 self._show_budget_error_message(budget_issues)
@@ -796,24 +916,37 @@ class UncertaintyCalculationTab(BaseTab):
 
     def collect_point_overview(self):
         result = self.result_combo.currentText()
+        indices = self.point_indices(result)
         equation = self.equation_handler.get_target_equation(result)
         if not equation or "=" not in equation:
-            return [[name, "--", "--", "--", "--", tr_ui('モデル式を確認してください')]
-                    for name in self.parent.value_names]
+            return [[self.parent.value_names[index], "--", "--", "--", "--", tr_ui('モデル式を確認してください')]
+                    for index in indices]
         original_index = self.value_handler.current_value_index
         rows = []
         try:
-            for index, name in enumerate(self.parent.value_names):
-                self.value_handler.current_value_index = index
-                self.calculate_sensitivity_coefficients(equation)
-                fields = [self.central_value_label.text(), self.standard_uncertainty_label.text(),
-                          self.coverage_factor_label.text(), self.expanded_uncertainty_label.text()]
-                issues = self.warning_label.text()
-                inputs = self.equation_handler.get_variables_from_equation(equation.split("=", 1)[1])
-                missing = [var for var in inputs if self.value_handler.get_central_value(var) in (None, "")]
-                if missing:
-                    issues = tr_ui('未入力: ') + ", ".join(missing)
-                rows.append([name] + fields + [issues or (tr_ui('計算できません') if fields[0] in ("", "--") else "OK")])
+            inputs = self.equation_handler.get_variables_from_equation(equation.split("=", 1)[1])
+            for index in indices:
+                name = self.parent.value_names[index]
+                try:
+                    self.value_handler.current_value_index = index
+                    self.calculate_sensitivity_coefficients(equation)
+                    fields = [self.central_value_label.text(), self.standard_uncertainty_label.text(),
+                              self.coverage_factor_label.text(), self.expanded_uncertainty_label.text()]
+                    issues = self.warning_label.text()
+                    if not issues:
+                        missing = []
+                        for var in inputs:
+                            try:
+                                if self.value_handler.get_central_value(var) in (None, ""):
+                                    missing.append(var)
+                            except Exception as error:
+                                issues = str(error)
+                                break
+                        if not issues and missing:
+                            issues = tr_ui('未入力: ') + ", ".join(missing)
+                    rows.append([name] + fields + [issues or (tr_ui('計算できません') if fields[0] in ("", "--") else "OK")])
+                except Exception as error:
+                    rows.append([name, "--", "--", "--", "--", str(error)])
         finally:
             self.value_handler.current_value_index = original_index
             if equation:
@@ -831,6 +964,36 @@ class UncertaintyCalculationTab(BaseTab):
         table.setHorizontalHeaderLabels([tr_ui(label) for label in ('校正点','結果値','合成標準不確かさ','包含係数','拡張不確かさ','状態')])
         table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         rows = self.collect_point_overview()
+        indices = self.point_indices(self.result_combo.currentText())
+        points = (self.parent.value_references or {}).get('points', [])
+        ranges = [self.parent.point_attributes.get(points[index], {}).get('DUT Range', '')
+                  if index < len(points) else '' for index in indices]
+        filters = QHBoxLayout()
+        range_filter = QComboBox()
+        range_filter.addItem(tr_ui('全レンジ'), '')
+        for value in dict.fromkeys(filter(None, ranges)):
+            range_filter.addItem(value, value)
+        if range_filter.count() > 1:
+            filters.addWidget(QLabel(tr_ui('DUTレンジ')))
+            filters.addWidget(range_filter)
+        status_filter = QComboBox()
+        status_filter.addItem(tr_ui('すべての状態'), None)
+        status_filter.addItem(tr_ui('計算済み'), True)
+        status_filter.addItem(tr_ui('要確認'), False)
+        filters.addWidget(status_filter)
+        filters.addStretch()
+        layout.addLayout(filters)
+
+        def apply_filters():
+            selected_range = range_filter.currentData()
+            selected_status = status_filter.currentData()
+            for index, (row, dut_range) in enumerate(zip(rows, ranges, strict=True)):
+                matches_range = not selected_range or selected_range == dut_range
+                matches_status = selected_status is None or selected_status == (row[-1] == 'OK')
+                table.setRowHidden(index, not (matches_range and matches_status))
+
+        range_filter.currentIndexChanged.connect(apply_filters)
+        status_filter.currentIndexChanged.connect(apply_filters)
         table.setRowCount(len(rows))
         for i, row in enumerate(rows):
             for j, text in enumerate(row):

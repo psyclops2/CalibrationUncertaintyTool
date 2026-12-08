@@ -1,4 +1,5 @@
 from dataclasses import dataclass
+from functools import lru_cache
 from typing import Optional
 
 import sympy as sp
@@ -26,26 +27,27 @@ class BudgetCalculationIssue:
         return line
 
 
-def detect_zero_denominator_terms(expression: str, variables, value_handler):
+@lru_cache(maxsize=128)
+def _denominator_variables(expression, variables, definitions):
+    symbols = {var: sp.Symbol(var, real=True) for var in variables}
+    expr = parse_expression(expression, symbols, {name: dict(fields) for name, fields in definitions})
+    denominator_symbols = sp.denom(sp.together(expr)).free_symbols
+    return tuple(var for var in variables if symbols[var] in denominator_symbols)
+
+
+def detect_zero_denominator_terms(expression: str, variables, value_handler, model_functions=None):
     """
     Return [(var_name, raw_value)] where the variable appears in denominator and
     its central value is numerically zero at the current point.
     """
     try:
-        symbols = {var: sp.Symbol(var,real=True) for var in variables}
-        expr = parse_expression(expression,symbols)
-        denominator = sp.denom(sp.together(expr))
+        definitions = tuple((name, tuple(sorted(fields.items()))) for name, fields in (model_functions or {}).items())
+        denominator_variables = _denominator_variables(expression, tuple(variables), definitions)
     except Exception:
         return []
 
-    if denominator == 1:
-        return []
-
     zero_terms = []
-    for var in variables:
-        symbol = symbols.get(var)
-        if symbol is None or symbol not in denominator.free_symbols:
-            continue
+    for var in denominator_variables:
         raw_value = value_handler.get_central_value(var)
         try:
             if raw_value is not None and float(raw_value) == 0.0:
@@ -74,6 +76,9 @@ def to_budget_float(
     Convert numeric/sympy values into float for uncertainty-budget calculations.
     Returns (float_value, issue). When conversion fails, float_value is None.
     """
+    if isinstance(value, (sp.Float, sp.Rational)):
+        return float(value), None
+
     if value is None or value == "":
         return None, BudgetCalculationIssue(
             field_name=field_name,

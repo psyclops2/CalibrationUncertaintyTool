@@ -32,7 +32,9 @@ from src.utils.language_manager import LanguageManager
 from src.utils.config_loader import ConfigLoader
 
 from src.utils.translation_keys import *
-from src.utils.variable_utils import create_empty_value_dict, get_distribution_translation_key
+from src.utils.variable_utils import (
+    create_empty_value_dict, evaluate_type_a_value, find_variable_item, get_distribution_translation_key,
+)
 
 class MainWindow(QMainWindow):
     _SAVE_ALLOWED_VAR_KEYS = {
@@ -65,10 +67,15 @@ class MainWindow(QMainWindow):
         
         # ファイル状態
         self.value_references = None
+        self.certificate = {}
+        self.external_sources = {}
+        self.external_bindings = {}
+        self.point_attributes = {}
         self.image_assets = {}
         self.model_notation = 'workbench'
         self.reference_errors = {}
         self._reference_signature = None
+        self._last_raw_reference_signature = None
         self.current_file_path = None
 
         # ウィンドウの設定
@@ -81,6 +88,7 @@ class MainWindow(QMainWindow):
         self.correlation_coefficients = {}
         self.variable_values = {}
         self.last_equation = ""
+        self.model_functions = {}
         self.value_count = 1
         self.current_value_index = 0
         self.selected_result_variable = None
@@ -113,6 +121,10 @@ class MainWindow(QMainWindow):
         """現在開いているファイルパスを設定して、タイトルを更新する"""
         self.current_file_path = file_path
         self.update_window_title()
+        if hasattr(self, 'uncertainty_calculation_tab'):
+            self.uncertainty_calculation_tab.refresh_cmc_comparison()
+        if hasattr(self, 'report_tab') and self.report_tab.document_type.currentData() == 'certificate':
+            self.report_tab.update_report_if_current(show_errors=False)
 
     def update_window_title(self):
         """アプリ名の後に現在のファイル名を表示する"""
@@ -183,7 +195,7 @@ class MainWindow(QMainWindow):
         self.uncertainty_calculation_tab.update_value_combo()
         if hasattr(self, 'monte_carlo_tab'):
             self.monte_carlo_tab.refresh_controls()
-        self.report_tab.update_report()
+        self.report_tab.update_report_if_current()
 
     def update_menu_bar_text(self):
         """メニューバーのテキストを現在の言語で更新"""
@@ -195,6 +207,8 @@ class MainWindow(QMainWindow):
         self.open_action.setText(self.tr(FILE_OPEN))
         self.bulk_input_action.setText(self._bulk_input_action_text())
         self.references_action.setText(tr_ui('参照値'))
+        self.external_sources_action.setText(self._external_sources_action_text())
+        self.model_functions_action.setText(tr_ui('関数を定義…'))
         self.settings_action.setText(self._settings_action_text())
         self.exit_action.setText(self.tr(FILE_EXIT))
         self.help_menu.setTitle(self.tr(MENU_HELP))
@@ -236,6 +250,12 @@ class MainWindow(QMainWindow):
         self.references_action = QAction(tr_ui('参照値'), self)
         self.references_action.triggered.connect(self.open_value_references)
         self.tools_menu.addAction(self.references_action)
+        self.external_sources_action = QAction(self._external_sources_action_text(), self)
+        self.external_sources_action.triggered.connect(lambda: self.open_external_sources())
+        self.tools_menu.addAction(self.external_sources_action)
+        self.model_functions_action = QAction(tr_ui('関数を定義…'), self)
+        self.model_functions_action.triggered.connect(self.model_equation_tab.edit_model_functions)
+        self.tools_menu.addAction(self.model_functions_action)
         self.file_menu.addSeparator()
         self.settings_action = QAction(self._settings_action_text(), self)
         self.settings_action.triggered.connect(self.open_settings_dialog)
@@ -278,7 +298,7 @@ class MainWindow(QMainWindow):
         if hasattr(self, 'uncertainty_calculation_tab'):
             self.uncertainty_calculation_tab.update_value_combo()
         if hasattr(self, 'report_tab'):
-            self.report_tab.update_report()
+            self.report_tab.update_report_if_current()
 
     def get_selected_result_variable(self):
         """共有する計算対象変数を返す。未設定なら先頭の結果変数を採用する。"""
@@ -297,8 +317,7 @@ class MainWindow(QMainWindow):
         elif not self.result_variables:
             self.selected_result_variable = None
         
-    def get_save_data(self):
-        """保存するデータを辞書にまとめる"""
+    def _variable_values_for_save(self):
         save_variable_values = {}
         ordered_variables = list(dict.fromkeys(self.result_variables + self.variables))
         for var_name in ordered_variables:
@@ -318,6 +337,12 @@ class MainWindow(QMainWindow):
                     ordered_info[key] = value
 
             save_variable_values[var_name] = ordered_info
+
+        return save_variable_values
+
+    def get_save_data(self):
+        """保存するデータを辞書にまとめる"""
+        save_variable_values = self._variable_values_for_save()
 
         # JSON出力の順序は「データを使用するタブの並び順」に合わせる。
         # ※ JSON仕様上、objectの順序は保証されないが、保存ファイルの可読性/差分を安定させる目的で整列する。
@@ -351,8 +376,22 @@ class MainWindow(QMainWindow):
                 [save_variable_values, self.regressions, self.measurement_tables])
         if getattr(self, 'measurement_tables', {}):
             save_data['measurement_tables'] = copy.deepcopy(self.measurement_tables)
+        if self.model_functions:
+            save_data['model_functions'] = copy.deepcopy(self.model_functions)
         if self.image_assets:
             save_data['image_assets'] = copy.deepcopy(self.image_assets)
+        if self.certificate:
+            from src.utils.certificate import normalize_certificate
+            save_data['certificate'] = normalize_certificate(self.certificate)
+        point_ids = set((self.value_references or {}).get('points', []))
+        external_data = {
+            'external_sources': self.external_sources,
+            'external_bindings': {name: binding for name, binding in self.external_bindings.items()
+                                  if name in save_variable_values and name not in self.result_variables},
+            'point_attributes': {point: attrs for point, attrs in self.point_attributes.items()
+                                 if point in point_ids},
+        }
+        save_data.update({key: copy.deepcopy(value) for key, value in external_data.items() if value})
         return save_data
 
     def _normalize_value_entry_for_save(self, value_info, allowed_keys):
@@ -407,7 +446,7 @@ class MainWindow(QMainWindow):
         cleaned_info['values'] = values
         return cleaned_info
         
-    def load_data(self, data, show_message=True):
+    def load_data(self, data, show_message=True, *, file_path=None):
         previous = copy.deepcopy(self.get_save_data())
         selected_result = self.selected_result_variable
         selected_variable = self.variables_tab.handlers.last_selected_variable
@@ -429,6 +468,9 @@ class MainWindow(QMainWindow):
                 write_error_log("Project rollback failed", details=traceback.format_exc())
             QMessageBox.critical(self, self.tr(MESSAGE_ERROR), f"読み込みに失敗しました。作業内容を保持します。\n{error}")
             return False
+        if file_path is not None:
+            self.current_file_path = file_path
+        self.report_tab.update_report_if_current(show_errors=False)
         self._saved_snapshot = self._project_snapshot()
         self._dirty = False
         self.update_window_title()
@@ -440,6 +482,11 @@ class MainWindow(QMainWindow):
         """読み込んだデータでアプリケーションの状態を更新"""
         try:
             self.value_references = copy.deepcopy(data.get('value_references'))
+            self.external_sources = data.get('external_sources', {})
+            self.external_bindings = data.get('external_bindings', {})
+            self.point_attributes = data.get('point_attributes', {})
+            from src.utils.certificate import normalize_certificate
+            self.certificate = normalize_certificate(data['certificate']) if data.get('certificate') else {}
             self.image_assets = copy.deepcopy(data.get('image_assets', {}))
             self.model_notation = 'workbench'
             self.measurement_tables = copy.deepcopy(data.get('measurement_tables', {}))
@@ -448,6 +495,7 @@ class MainWindow(QMainWindow):
             self.calculation_results = {}
             self.variables = data.get('variables', [])
             self.result_variables = data.get('result_variables', [])
+            self.model_functions = copy.deepcopy(data.get('model_functions', {}))
             self.correlation_coefficients = data.get('correlation_coefficients', {})
             self.variable_values = data.get('variable_values', {})
             self.last_equation = data.get('last_equation', "")
@@ -470,8 +518,6 @@ class MainWindow(QMainWindow):
             if hasattr(self, 'variables_tab'):
                 self.variables_tab.update_variable_list(self.variables, self.result_variables)
                 self.variables_tab.restore_selection_state()  # 選択状態と詳細表示をリフレッシュ
-            if hasattr(self, 'correlation_tab'):
-                self.correlation_tab.refresh_matrix()
             if hasattr(self, 'model_equation_tab'):
                 self.model_equation_tab.set_equation(self.last_equation)
             if hasattr(self, 'regression_tab'):
@@ -485,8 +531,7 @@ class MainWindow(QMainWindow):
             for var in self.variables:
                 if var not in self.result_variables:
                     self.ensure_variable_initialized(var)
-            # 分布データを翻訳キーに正規化
-            for var_name, var_data in self.variable_values.items():
+            for var_data in self.variable_values.values():
                 if not isinstance(var_data, dict):
                     continue
                 distribution = var_data.get('distribution')
@@ -494,25 +539,31 @@ class MainWindow(QMainWindow):
                     normalized = get_distribution_translation_key(distribution)
                     if normalized:
                         var_data['distribution'] = normalized
+                if var_data.get('type') == 'A':
+                    # Initialize derived fields before establishing the saved state.
+                    for value in var_data.get('values', []):
+                        if 'evaluation_mode' in value and not value.get('input_source'):
+                            try:
+                                value.update(evaluate_type_a_value(value))
+                            except (ValueError, decimal.DecimalException):
+                                # Keep invalid input available for the calculation UI to diagnose.
+                                continue
 
+            if hasattr(self, 'correlation_tab'):
+                self.correlation_tab.refresh_matrix()
             # 不確かさ計算タブの計算・テーブル再構築
             if hasattr(self, 'uncertainty_calculation_tab'):
                 self.uncertainty_calculation_tab.update_result_combo()
-                self.uncertainty_calculation_tab.update_value_combo()
                 result_var = self.uncertainty_calculation_tab.result_combo.currentText()
                 if result_var:
-                    self.set_selected_result_variable(result_var)
                     self.uncertainty_calculation_tab.on_result_changed(result_var)
-                if self.uncertainty_calculation_tab.value_combo.count() > 0:
-                    self.uncertainty_calculation_tab.on_value_changed(self.current_value_index)
+                else:
+                    self.uncertainty_calculation_tab.update_value_combo()
             if hasattr(self, 'monte_carlo_tab'):
                 self.monte_carlo_tab.refresh_controls()
-            if hasattr(self, 'correlation_tab'):
-                self.correlation_tab.refresh_matrix()
-            # レポートタブも必ずリフレッシュ
+            # レポートの選択肢を更新
             if hasattr(self, 'report_tab'):
                 self.report_tab.update_variable_list(self.variables, self.result_variables)
-                self.report_tab.update_report()
             if show_message:
                 QMessageBox.information(self, self.tr(MESSAGE_SUCCESS), self.tr(FILE_LOADED))
              
@@ -550,7 +601,21 @@ class MainWindow(QMainWindow):
 
     def _write_save_data_to_path(self, file_path):
         self.refresh_references()
-        write_project(file_path, self.get_save_data())
+        data = self.get_save_data()
+        old_dir = Path(self.current_file_path).resolve().parent if self.current_file_path else Path.cwd()
+        new_dir = Path(file_path).resolve().parent
+        if old_dir != new_dir:
+            cmc = data.get('certificate', {}).get('cmc')
+            if cmc:
+                cmc['path'] = str((old_dir / cmc['path']).resolve())
+            for source in data.get('external_sources', {}).values():
+                source['path'] = str((old_dir / source['path']).resolve())
+                if 'image_dir' in source:
+                    source['image_dir'] = str((old_dir / source['image_dir']).resolve())
+        write_project(file_path, data)
+        if data.get('certificate', {}).get('cmc'):
+            self.certificate['cmc'] = data['certificate']['cmc']
+        self.external_sources = data.get('external_sources', {})
         self._saved_snapshot = self._project_snapshot()
         self._dirty = False
         self._remove_recovery()
@@ -613,9 +678,8 @@ class MainWindow(QMainWindow):
                 if not self._confirm_unsaved():
                     return
                 loaded_data = read_project(file_path)
-                if self.load_data(loaded_data):
+                if self.load_data(loaded_data, file_path=file_path):
                     self._remove_recovery()
-                    self.set_current_file_path(file_path)
                 
         except FileNotFoundError:
             QMessageBox.critical(self, self.tr(MESSAGE_ERROR), self.tr(FILE_NOT_FOUND))
@@ -632,9 +696,15 @@ class MainWindow(QMainWindow):
             self.uncertainty_calculation_tab.update_value_combo()
             result_var = self.uncertainty_calculation_tab.result_combo.currentText()
             if result_var:
-                equation = self.uncertainty_calculation_tab.equation_handler.get_target_equation(result_var)
-                if equation:
-                    self.uncertainty_calculation_tab.calculate_sensitivity_coefficients(equation)
+                try:
+                    equation = self.uncertainty_calculation_tab.equation_handler.get_target_equation(result_var)
+                    if equation:
+                        self.uncertainty_calculation_tab.calculate_sensitivity_coefficients(equation)
+                except Exception as e:
+                    self.log_error(f"計算タブ切替エラー: {str(e)}", details=traceback.format_exc())
+                    self.uncertainty_calculation_tab._clear_calculation_display()
+                    self.uncertainty_calculation_tab.warning_label.setText(str(e))
+                    self.uncertainty_calculation_tab.warning_label.show()
         elif index == 6:
             if hasattr(self, 'monte_carlo_tab'):
                 self.monte_carlo_tab.refresh_controls()
@@ -643,12 +713,6 @@ class MainWindow(QMainWindow):
                 self.report_tab.update_variable_list(self.variables, self.result_variables)
                 self.report_tab.update_report()
         elif index == 8:
-            self.partial_derivative_tab.update_equation_display()
-        elif index == 6:  # レポートタブ
-            if hasattr(self, 'report_tab'):
-                self.report_tab.update_variable_list(self.variables, self.result_variables)
-                self.report_tab.update_report()
-        elif index == 7:  # 偏微分タブ
             self.partial_derivative_tab.update_equation_display()
         elif index == 4:  # 変数タブ（indexはタブ順に応じて調整）
             if hasattr(self, 'variables_tab'):
@@ -724,6 +788,7 @@ class MainWindow(QMainWindow):
             if self.value_references is not None:
                 ident = self.value_references["variables"].pop(key, None)
                 self.value_references['rules'].pop(ident, None)
+            self.external_bindings.pop(key, None)
             del self.variable_values[key]
         if self.value_references is not None:
             from src.utils.parameter_formula import prune_parameter_values
@@ -777,6 +842,7 @@ class MainWindow(QMainWindow):
             config_loader.config.add_section("CalibrationPoints")
 
         config_loader.config.set("Calculation", "precision", values["calculation_precision"])
+        config_loader.config.set("Calculation", "apply_cmc", values["apply_cmc"])
         config_loader.config.set("UncertaintyRounding", "significant_digits", values["rounding_significant_digits"])
         config_loader.config.set("UncertaintyRounding", "rounding_mode", values["rounding_mode"])
         config_loader.config.set("Language", "current", values["language_current"])
@@ -799,6 +865,8 @@ class MainWindow(QMainWindow):
             self.language_manager.current_language = values["language_current"]
         self.language_manager.load_language()
         self.retranslate_ui()
+        self.uncertainty_calculation_tab.refresh_cmc_comparison()
+        self.report_tab.update_report_if_current(show_errors=False)
         QMessageBox.information(self, self.tr(MESSAGE_SUCCESS), self.tr(FILE_SAVED))
         
     def log_error(self, message, error_type="エラー", details=None):
@@ -909,7 +977,7 @@ class MainWindow(QMainWindow):
         return json.dumps(data, sort_keys=True, ensure_ascii=False, default=str)
 
     def calculation_input_signature(self):
-        return json.dumps([self.last_equation,self.get_save_data()['variable_values'],self.correlation_coefficients,
+        return json.dumps([self.last_equation,self.model_functions,self._variable_values_for_save(),self.correlation_coefficients,
             self.regressions,getattr(self,'measurement_tables',{}),self.value_references],sort_keys=True,default=str)
 
     def _check_modified(self):
@@ -1013,6 +1081,29 @@ class MainWindow(QMainWindow):
         self._recovery_timer.stop()
         event.accept()
 
+    def _external_sources_action_text(self):
+        if self.language_manager.current_language == 'ja':
+            return '外部データ参照...'
+        return 'External Data Sources...'
+
+    def open_external_sources(self, *, variable=None):
+        from src.dialogs.external_sources_dialog import ExternalSourcesDialog
+        ExternalSourcesDialog(self, variable=variable).exec()
+
+    def apply_external_data(self, data):
+        saved_snapshot = self._saved_snapshot
+        tab = self.variables_tab
+        selected_variable = tab.handlers.current_variable
+        if not self.load_data(data, show_message=False):
+            return False
+        item = find_variable_item(tab.variable_list, selected_variable)
+        if item is not None:
+            tab.variable_list.setCurrentItem(item)
+        self._saved_snapshot = saved_snapshot
+        self._dirty = self._project_snapshot() != saved_snapshot
+        self.update_window_title()
+        return True
+
     def open_value_references(self, variable=None):
         if isinstance(variable, str):
             from src.dialogs.parameter_formula_dialog import ParameterFormulaDialog
@@ -1021,12 +1112,29 @@ class MainWindow(QMainWindow):
         from src.dialogs.value_references_dialog import ValueReferencesDialog
         ValueReferencesDialog(self).exec()
 
+    def _reference_inputs(self, variable_values, precision):
+        return [self.value_references, variable_values, getattr(self, 'regressions', {}),
+                getattr(self, 'measurement_tables', {}), precision]
+
+    def _raw_reference_signature(self, precision):
+        return json.dumps(
+            [self.variables, self.result_variables, self.value_count,
+             self._reference_inputs(self.variable_values, precision)], default=str
+        )
+
     def refresh_references(self):
         if self.value_references is None or getattr(self, '_refreshing_references', False):
             return
         from src.utils.value_references import evaluate_half_widths
-        signature = json.dumps([self.value_references, self.get_save_data()['variable_values'], getattr(self,'regressions',{}), getattr(self,'measurement_tables',{}), ConfigLoader().get_precision()], sort_keys=True, default=str)
+        precision = ConfigLoader.read_cached().get_precision()
+        raw_signature = self._raw_reference_signature(precision)
+        if self._reference_signature is not None and raw_signature == self._last_raw_reference_signature:
+            return
+        signature = json.dumps(
+            self._reference_inputs(self._variable_values_for_save(), precision), sort_keys=True, default=str
+        )
         if signature == self._reference_signature:
+            self._last_raw_reference_signature = raw_signature
             return
         self._refreshing_references = True
         try:
@@ -1046,7 +1154,10 @@ class MainWindow(QMainWindow):
                 calc._clear_calculation_display()
             if hasattr(self, 'monte_carlo_tab'):
                 self.monte_carlo_tab._invalidate_results(clear_display=True)
-            self._reference_signature = json.dumps([self.value_references, self.get_save_data()['variable_values'], getattr(self,'regressions',{}), getattr(self,'measurement_tables',{}), ConfigLoader().get_precision()], sort_keys=True, default=str)
+            self._reference_signature = json.dumps(
+                self._reference_inputs(self._variable_values_for_save(), precision), sort_keys=True, default=str
+            )
+            self._last_raw_reference_signature = self._raw_reference_signature(precision)
             tab = self.variables_tab
             name = tab.handlers.current_variable
             index = tab.value_combo.currentIndex()

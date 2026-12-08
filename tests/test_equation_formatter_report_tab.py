@@ -26,6 +26,11 @@ def test_equation_formatter_formats_subscript_and_superscript():
     assert "<sup>(n+1)</sup>" in html
 
 
+def test_report_tab_coverage_factor_label_italicizes_k():
+    assert ReportTab._build_coverage_factor_cell_html("包含係数 k") == "<td>包含係数 <i>k</i></td>"
+    assert ReportTab._build_coverage_factor_cell_html("Coverage Factor k") == "<td>Coverage Factor <i>k</i></td>"
+
+
 def test_equation_formatter_keeps_underscore_inside_single_subscript():
     formatter = EquationFormatter()
     html = formatter.format_equation("Y = V_ref_stability + X_a_b")

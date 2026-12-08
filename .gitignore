@@ -165,10 +165,21 @@ config.local.ini
 .python/
 venv.backup-*/
 
-# Unsaved project recovery data
-logs/recovery-*.json
-logs/recovery-*.json.lock
+# Local runtime logs and recovery data (JSON / CUTP and lock files)
+/logs/
+
+# Local investigation output, screenshots and scratch scripts
+/tmp/
 
 # External reference documents (kept locally; redistribution permission not established)
 /docs/*.pdf
+/docs/reference-sources/*.pdf
 /examples/**/sources/*.pdf
+/docs/calibration-certificate-research/sources/*.pdf
+
+# Local calibration PoC example (excluded from git)
+examples/full_calibration_poc/
+examples/verification/full_calibration_poc/
+tests/test_dcv_dcr_pipeline.py
+tests/test_dcv_poc_pipeline.py
+tests/test_full_calibration_pipeline.py

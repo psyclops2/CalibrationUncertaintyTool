@@ -9,9 +9,12 @@ from PySide6.QtCore import Qt, Signal, Slot
 from ..utils.config_loader import ConfigLoader
 import traceback
 from ..utils.app_logger import log_debug, log_error
+from decimal import Decimal, InvalidOperation
+from ..utils.number_formatter import format_zero_safe_str
 from ..utils.variable_utils import (
     calculate_type_a_uncertainty,
     calculate_type_b_uncertainty,
+    format_divisor_display,
     get_distribution_divisor,
     get_distribution_translation_key,
     create_empty_value_dict,
@@ -109,6 +112,26 @@ class VariablesTab(BaseTab):
             self.mode_display.setText(self.tr(NOT_SELECTED))
         else:
             self.mode_display.setText(tr_ui('計算結果') if name in self.parent.result_variables else tr_ui('入力量'))
+        self.update_external_data_control()
+
+    def update_external_data_control(self):
+        name = self.handlers.current_variable
+        available = name in self.parent.variables and name not in self.parent.result_variables
+        binding = self.parent.external_bindings.get(name)
+        self.external_data_label.setText(tr_ui('外部データ'))
+        self.external_data_button.setText(tr_ui('読み取り設定を編集…') if binding else tr_ui('CSV・JSONから取り込む…'))
+        hint = tr_ui('この量の全校正点に対する外部データの読み取りを設定します。')
+        if binding:
+            source_id = binding['source_id']
+            source = self.parent.external_sources.get(source_id, {})
+            hint += '\n' + source.get('path', source_id)
+        self.external_data_button.setToolTip(hint)
+        self.settings_group.layout().setRowVisible(self.external_data_button, available)
+
+    def edit_external_data(self):
+        name = self.handlers.current_variable
+        if name in self.parent.variables and name not in self.parent.result_variables:
+            self.parent.open_external_sources(variable=name)
 
     def _retranslate_evaluation_controls(self):
         from ..utils.variable_utils import TYPE_A_MODES
@@ -117,17 +140,42 @@ class VariablesTab(BaseTab):
         index = self.value_combo.currentIndex()
         values = info.get('values',[])
         value = values[index] if 0 <= index < len(values) else {}
-        source = value.get('input_source',{})
-        caption = (tr_ui('入力元：')+(tr_ui('回帰…') if source.get('kind')=='regression' else tr_ui('測定表…'))
-                   if source else tr_ui('入力元：直接入力…'))
-        self.input_source_button.setText(caption)
+        self.update_type_a_input_source_label(value)
         mode = value.get('evaluation_mode','sample')
         self.type_a_evaluation_button.setText(tr_ui('評価方法：')+tr_ui(TYPE_A_MODES.get(mode,mode))+'…')
+
+    def update_type_a_input_source_label(self, value):
+        source = value.get('input_source')
+        if source:
+            kind = tr_ui('回帰…') if source.get('kind') == 'regression' else tr_ui('測定表…')
+            caption = tr_ui('入力元：') + kind
+        elif self.handlers.current_variable in self.parent.external_bindings:
+            caption = tr_ui('入力元：保存済みの値…')
+        else:
+            caption = tr_ui('入力元：直接入力…')
+        self.input_source_button.setText(caption)
 
     @staticmethod
     def _set_signals_blocked(widgets, blocked):
         for widget in widgets:
             widget.blockSignals(blocked)
+
+    @staticmethod
+    def _format_value_for_input(value):
+        if value is None:
+            return ""
+        text = str(value).strip()
+        if not text:
+            return ""
+        try:
+            dec = Decimal(text)
+            if dec.is_finite() and dec == 0:
+                return format_zero_safe_str(value)
+        except (InvalidOperation, ValueError):
+            pass
+        if isinstance(value, (int, float, Decimal)) or (isinstance(value, str) and value.replace('.', '', 1).isdigit()):
+            return f"{float(value):.15g}"
+        return str(value)
 
     def setup_ui(self):
         main_layout = QHBoxLayout()  # メインレイアウトを水平方向に変更
@@ -205,6 +253,12 @@ class VariablesTab(BaseTab):
         separator.setFixedHeight(1)
         separator.setStyleSheet("QFrame { border: none; background-color: gray; }")
         settings_layout.addRow("", separator)
+
+        self.external_data_label = QLabel(tr_ui('外部データ'))
+        self.external_data_button = QPushButton(tr_ui('CSV・JSONから取り込む…'))
+        self.external_data_button.clicked.connect(self.edit_external_data)
+        settings_layout.addRow(self.external_data_label, self.external_data_button)
+        settings_layout.setRowVisible(self.external_data_button, False)
         
         # TypeA用のウィジェット
         self.type_a_widgets = {}
@@ -566,7 +620,11 @@ class VariablesTab(BaseTab):
                 if distribution != NORMAL_DISTRIBUTION and not divisor:
                     divisor = get_distribution_divisor(distribution)
 
-                self.type_b_widgets['divisor'].setText(divisor)
+                self._set_signals_blocked([self.type_b_widgets['divisor']], True)
+                try:
+                    self.type_b_widgets['divisor'].setText(format_divisor_display(divisor, distribution))
+                finally:
+                    self._set_signals_blocked([self.type_b_widgets['divisor']], False)
                 self.type_b_widgets['divisor'].setReadOnly(distribution != NORMAL_DISTRIBUTION)
 
 
@@ -632,6 +690,7 @@ class VariablesTab(BaseTab):
             
             # 現在の値を取得
             value_info = values[index]
+            self.update_type_a_input_source_label(value_info)
             self.input_source_label.clear()
             if value_info.get('input_source'):
                 from ..utils.value_handler import ValueHandler
@@ -639,13 +698,10 @@ class VariablesTab(BaseTab):
                 try:
                     ValueHandler(self.parent,index).get_central_value(current_var)
                     packet=source_packet(self.parent,current_var,index)
-                    self.input_source_button.setText(tr_ui('入力元：')+(tr_ui('回帰…') if value_info['input_source']['kind']=='regression' else tr_ui('測定表…')))
                     self.input_source_label.setText(packet['label']+'\n'+packet['note'])
                 except Exception as error:
                     value_info.update(central_value='',standard_uncertainty='',degrees_of_freedom='')
                     self.input_source_label.setText(tr_ui('入力元を確認してください：')+str(error))
-            else:
-                self.input_source_button.setText(tr_ui('入力元：直接入力…'))
             log_debug(f"[DEBUG] display_current_value: 辞書から取得した値={value_info}")
             log_debug(f"[DEBUG] display_current_value: 使用する値のインデックス={index}, 値の総数={len(values)}")
             
@@ -691,13 +747,11 @@ class VariablesTab(BaseTab):
                 self.type_a_widgets['degrees_of_freedom'].setText(str(degrees_of_freedom))
                 
                 # 数値の表示精度を統一
-                if isinstance(central_value, (int, float)) or (isinstance(central_value, str) and central_value.replace('.', '', 1).isdigit()):
-                    central_value = f"{float(central_value):.15g}"
-                self.type_a_widgets['central_value'].setText(str(central_value))
-                
-                if isinstance(standard_uncertainty, (int, float)) or (isinstance(standard_uncertainty, str) and standard_uncertainty.replace('.', '', 1).isdigit()):
-                    standard_uncertainty = f"{float(standard_uncertainty):.15g}"
-                self.type_a_widgets['standard_uncertainty'].setText(str(standard_uncertainty))
+                central_value = self._format_value_for_input(central_value)
+                self.type_a_widgets['central_value'].setText(central_value)
+
+                standard_uncertainty = self._format_value_for_input(standard_uncertainty)
+                self.type_a_widgets['standard_uncertainty'].setText(standard_uncertainty)
                 
                 self.type_a_widgets['description'].setText(str(description))
                 
@@ -744,21 +798,18 @@ class VariablesTab(BaseTab):
                 self._set_signals_blocked(type_b_signal_widgets, True)
                 try:
                     # ウィジェットに値を設定
-                    if isinstance(central_value, (int, float)) or (isinstance(central_value, str) and central_value.replace('.', '', 1).isdigit()):
-                        central_value = f"{float(central_value):.15g}"
-                    self.type_b_widgets['central_value'].setText(str(central_value))
+                    central_value = self._format_value_for_input(central_value)
+                    self.type_b_widgets['central_value'].setText(central_value)
 
-                    if isinstance(half_width, (int, float)) or (isinstance(half_width, str) and half_width.replace('.', '', 1).isdigit()):
-                        half_width = f"{float(half_width):.15g}"
-                    self.type_b_widgets['half_width'].setText(str(half_width))
+                    half_width = self._format_value_for_input(half_width)
+                    self.type_b_widgets['half_width'].setText(half_width)
 
-                    if isinstance(standard_uncertainty, (int, float)) or (isinstance(standard_uncertainty, str) and standard_uncertainty.replace('.', '', 1).isdigit()):
-                        standard_uncertainty = f"{float(standard_uncertainty):.15g}"
-                    self.type_b_widgets['standard_uncertainty'].setText(str(standard_uncertainty))
+                    standard_uncertainty = self._format_value_for_input(standard_uncertainty)
+                    self.type_b_widgets['standard_uncertainty'].setText(standard_uncertainty)
 
                     self.type_b_widgets['degrees_of_freedom'].setText(str(degrees_of_freedom))
                     self.type_b_widgets['description'].setText(str(description))
-                    self.type_b_widgets['divisor'].setText(str(divisor))
+                    self.type_b_widgets['divisor'].setText(format_divisor_display(divisor, distribution))
                 finally:
                     self._set_signals_blocked(type_b_signal_widgets, False)
 
@@ -774,9 +825,8 @@ class VariablesTab(BaseTab):
                 description = value_info.get('description', '')
                 
                 # ウィジェットに値を設定
-                if isinstance(fixed_value, (int, float)) or (isinstance(fixed_value, str) and fixed_value.replace('.', '', 1).isdigit()):
-                    fixed_value = f"{float(fixed_value):.15g}"
-                self.fixed_value_widgets['central_value'].setText(str(fixed_value))
+                fixed_value = self._format_value_for_input(fixed_value)
+                self.fixed_value_widgets['central_value'].setText(fixed_value)
                 self.fixed_value_widgets['description'].setText(str(description))
                 
                 log_debug(f"[DEBUG] Fixed復元: fixed_value='{fixed_value}', description='{description}'")
@@ -916,7 +966,7 @@ class VariablesTab(BaseTab):
                     field_widget = field_item.widget()
                     
                     # ラベルとフィールドの両方が存在する場合
-                    if label_widget and field_widget:
+                    if label_widget and field_widget and field_widget is not self.external_data_button:
                         # 単位と定義のフィールドは常に表示
                         if field_widget in [self.unit_input, self.definition_input]:
                             label_widget.setVisible(True)

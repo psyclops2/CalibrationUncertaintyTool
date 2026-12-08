@@ -1,8 +1,9 @@
-from PySide6.QtCore import Qt
+import math
 import traceback
 from decimal import Decimal, getcontext
 from .config_loader import ConfigLoader
 from .app_logger import log_error
+from .number_formatter import normalize_zero_decimal
 from .translation_keys import (
     NORMAL_DISTRIBUTION,
     RECTANGULAR_DISTRIBUTION,
@@ -38,7 +39,7 @@ def calculate_type_a_uncertainty(measurements_str):
         else:
             standard_uncertainty = 0
 
-        return degrees_of_freedom, central_value, standard_uncertainty, measurements_str
+        return degrees_of_freedom, normalize_zero_decimal(central_value), normalize_zero_decimal(Decimal(str(standard_uncertainty))), measurements_str
 
     except Exception as e:
         log_error(f"TypeA不確かさ計算エラー: {str(e)}", details=traceback.format_exc())
@@ -84,9 +85,60 @@ def evaluate_type_a_value(value):
         raise ValueError('中心値は有限値、標準不確かさは有限の0以上の数値にしてください')
     if df.is_nan() or df <= 0:
         raise ValueError('自由度は正の数またはinfを入力してください')
+    mean = normalize_zero_decimal(mean)
+    uncertainty = normalize_zero_decimal(uncertainty)
     result.update(central_value=str(mean), standard_uncertainty=str(uncertainty),
                   degrees_of_freedom='inf' if df.is_infinite() else str(df))
     return result
+
+
+DISTRIBUTION_DIVISOR_SYMBOLS = {
+    RECTANGULAR_DISTRIBUTION: "√3",
+    TRIANGULAR_DISTRIBUTION: "√6",
+    U_DISTRIBUTION: "√2",
+}
+
+_SYMBOL_TO_DISTRIBUTION = {symbol: dist for dist, symbol in DISTRIBUTION_DIVISOR_SYMBOLS.items()}
+
+_DISTRIBUTION_EXACT_DIVISORS = {
+    RECTANGULAR_DISTRIBUTION: math.sqrt(3),
+    TRIANGULAR_DISTRIBUTION: math.sqrt(6),
+    U_DISTRIBUTION: math.sqrt(2),
+}
+
+
+def parse_divisor_decimal(divisor_str) -> Decimal:
+    """除数文字列（数値または √3 等の記号）を Decimal に変換する。"""
+    text = str(divisor_str).strip()
+    if text in _SYMBOL_TO_DISTRIBUTION:
+        dist_key = _SYMBOL_TO_DISTRIBUTION[text]
+        numeric = get_distribution_divisor(dist_key)
+        return Decimal(str(numeric))
+    return Decimal(text)
+
+
+def format_divisor_display(divisor, distribution=None) -> str:
+    """UIやレポート表示向けに、既知分布の除数を √3 等の記号表記へ変換する。"""
+    dist_key = get_distribution_translation_key(distribution)
+    text = "" if divisor is None else str(divisor).strip()
+    if dist_key in DISTRIBUTION_DIVISOR_SYMBOLS:
+        symbol = DISTRIBUTION_DIVISOR_SYMBOLS[dist_key]
+        if not text or text == symbol:
+            return symbol
+        try:
+            numeric = float(text)
+        except (TypeError, ValueError):
+            return text
+        expected_list = [_DISTRIBUTION_EXACT_DIVISORS[dist_key]]
+        configured = get_distribution_divisor(dist_key)
+        if configured:
+            try:
+                expected_list.append(float(configured))
+            except (TypeError, ValueError):
+                pass
+        if any(math.isclose(numeric, expected, rel_tol=1e-4) for expected in expected_list):
+            return symbol
+    return text
 
 
 def calculate_type_b_uncertainty(half_width_str, divisor_str):
@@ -96,15 +148,16 @@ def calculate_type_b_uncertainty(half_width_str, divisor_str):
             return None, None
 
         # 精度設定を反映
-        config = ConfigLoader()
+        config = ConfigLoader.read_cached()
         getcontext().prec = config.get_precision()
 
         # 文字列を Decimal に変換
-        half_width = Decimal(half_width_str)
-        divisor = Decimal(divisor_str)
+        half_width = Decimal(str(half_width_str).strip())
+        divisor = parse_divisor_decimal(divisor_str)
 
         # 標準不確かさ = 半値幅 / 除数
-        standard_uncertainty = half_width / divisor
+        standard_uncertainty = normalize_zero_decimal(half_width / divisor)
+        half_width = normalize_zero_decimal(half_width)
 
         return half_width, standard_uncertainty
 
@@ -118,7 +171,7 @@ def calculate_type_b_uncertainty(half_width_str, divisor_str):
 
 def get_distribution_divisor(distribution):
     """分布に対応する除数を返す。"""
-    config = ConfigLoader()
+    config = ConfigLoader.read_cached()
     divisors = config.get_distribution_divisors()
     distribution_key = get_distribution_translation_key(distribution)
     if not distribution_key:
@@ -165,6 +218,7 @@ def create_empty_value_dict():
 
 def find_variable_item(variable_list, variable_name):
     """変数リストから variable_name に一致する項目を探す。"""
+    from PySide6.QtCore import Qt
     for i in range(variable_list.count()):
         item = variable_list.item(i)
         if item.data(Qt.UserRole) == variable_name:

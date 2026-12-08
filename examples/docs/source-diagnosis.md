@@ -2,7 +2,7 @@
 
 以前の「未確定」という記録から、さらに原典の入力・感度・寄与・合成の段階を調査した。
 
-[診断スクリプト](../diagnose_sources.py)は原典から別に転記した入力と手で導いた感度式を使い、実行中のToolの入力値、標準不確かさ、感度係数、共分散、中心値、合成不確かさ、有効自由度を項ごとに比較する。保存された合成結果だけを検査する方法とは異なる。[実行記録](../source-diagnosis.json)を参照。
+[診断スクリプト](../verification/diagnose_sources.py)は原典から別に転記した入力と手で導いた感度式を使い、実行中のToolの入力値、標準不確かさ、感度係数、共分散、中心値、合成不確かさ、有効自由度を項ごとに比較する。保存された合成結果だけを検査する方法とは異なる。実行記録は `tmp/example-verification/source-diagnosis.json` に出力する。
 
 | 対象 | 差の発生箇所と根拠 |
 |---|---|
@@ -18,5 +18,5 @@ EURAMETでは、掲載密度の表示桁だけから原典の未丸め中心値�
 今回の照合対象である計算経路に、入力・感度・共分散・合成の数値的な不一致があればスクリプトは失敗する。対象外の式や条件までToolに問題がないという結論にはしない。
 
 ```powershell
-.\venv\Scripts\python.exe examples/diagnose_sources.py
+.\venv\Scripts\python.exe -m examples.verification.diagnose_sources
 ```

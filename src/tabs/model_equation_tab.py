@@ -62,11 +62,14 @@ class ModelEquationTab(BaseTab):
         self.display_group.setTitle(self.tr(HTML_DISPLAY))
         self.insert_greek_button.setText(tr_ui('文字を挿入'))
         self.insert_function_button.setText(tr_ui('数式を挿入'))
+        self.model_functions_button.setText(tr_ui('関数を定義…'))
         for key,source in (('lower','小文字'),('upper','大文字'),('variant','異体字')):
             self.letter_menus[key].setTitle(tr_ui(source))
         for name,(template,description) in FUNCTION_INSERTIONS.items():
             self.function_actions[name].setText(template+' — '+tr_ui(description))
         self.pi_action.setText('pi — '+tr_ui('円周率'))
+        self.inverse_action.setText('inverse(f, y) — '+tr_ui('登録した関数を逆算'))
+        self.registered_functions_menu.setTitle(tr_ui('モデル関数'))
         
     def setup_ui(self):
         """メインウィンドウのUIを構築する"""
@@ -108,8 +111,15 @@ class ModelEquationTab(BaseTab):
         function_menu.addSeparator()
         self.pi_action = function_menu.addAction('pi — '+tr_ui('円周率'))
         self.pi_action.triggered.connect(lambda:self._insert_function('pi'))
+        self.inverse_action = function_menu.addAction('inverse(f, y) — '+tr_ui('登録した関数を逆算'))
+        self.inverse_action.triggered.connect(lambda: self._insert_function('inverse(f, y)'))
+        self.registered_functions_menu = function_menu.addMenu(tr_ui('モデル関数'))
+        function_menu.aboutToShow.connect(self.refresh_model_function_menu)
         self.insert_function_button.setMenu(function_menu)
         notation_row.addWidget(self.insert_function_button)
+        self.model_functions_button = QPushButton(tr_ui('関数を定義…'))
+        self.model_functions_button.clicked.connect(self.edit_model_functions)
+        notation_row.addWidget(self.model_functions_button)
         notation_row.addStretch()
         equation_layout.addLayout(notation_row)
         
@@ -143,6 +153,29 @@ class ModelEquationTab(BaseTab):
         layout.addWidget(self.display_group)
         
         self.setLayout(layout)
+
+    def refresh_model_function_menu(self):
+        menu = self.registered_functions_menu
+        menu.clear()
+        for name, definition in self.parent.model_functions.items():
+            direct = f"{name}({definition['argument']})"
+            reverse = f'inverse({name}, y)'
+            menu.addAction(direct, lambda text=direct: self._insert_function(text))
+            menu.addAction(reverse, lambda text=reverse: self._insert_function(text, after=', '))
+        menu.setEnabled(bool(self.parent.model_functions))
+
+    def edit_model_functions(self):
+        from src.dialogs.model_functions_dialog import ModelFunctionsDialog
+
+        dialog = ModelFunctionsDialog(self.parent, self)
+        if dialog.exec():
+            self.parent.model_functions = dialog.definitions
+            self.parent.calculation_results.clear()
+            self.on_equation_changed()
+            tab = self.parent.uncertainty_calculation_tab
+            tab.on_result_changed(tab.result_combo.currentText())
+            self.parent.monte_carlo_tab._invalidate_results(clear_display=True)
+            self.parent.unit_validation_tab.refresh()
 
 
     def on_variable_order_changed(self, new_order):
@@ -254,7 +287,7 @@ class ModelEquationTab(BaseTab):
 
             # レポートタブを更新
             if hasattr(self.parent, 'report_tab'):
-                self.parent.report_tab.update_report()
+                self.parent.report_tab.update_report_if_current()
 
             # 不確かさ計算タブを更新
             if hasattr(self.parent, 'uncertainty_calculation_tab'):
@@ -292,7 +325,8 @@ class ModelEquationTab(BaseTab):
                 if '=' not in eq:
                     continue
                 left_side = self._normalize_variable_name(eq.split('=', 1)[0])
-                if not re.fullmatch(IDENTIFIER,left_side) or left_side in FUNCTIONS or left_side in CONSTANTS:
+                if (not re.fullmatch(IDENTIFIER,left_side) or left_side in FUNCTIONS or left_side in CONSTANTS
+                        or left_side in getattr(self.parent, 'model_functions', {})):
                     raise ValueError('左辺には量名を1つ入力してください。^は量名ではなく、右辺のべき乗に使います。')
                 result_vars.add(left_side)
                 log_debug(f"  - 左辺から検出: {left_side}")
@@ -310,7 +344,7 @@ class ModelEquationTab(BaseTab):
                 right_side = right_side.strip()
                 log_debug(f"  方程式解析: {left_side} = {right_side}")
                 
-                for term in variable_names(right_side):
+                for term in variable_names(right_side, getattr(self.parent, 'model_functions', {})):
                     if term not in result_vars:
                         new_vars.add(term)
 
@@ -556,13 +590,14 @@ class ModelEquationTab(BaseTab):
         self.equation_input.insertPlainText('\\'+code+'\\')
         self.equation_input.setFocus()
 
-    def _insert_function(self, text):
+    def _insert_function(self, text, *, after='('):
         cursor = self.equation_input.textCursor()
         start = cursor.selectionStart()
         cursor.insertText(text)
-        if '(' in text:
-            start += text.index('(')+1
-            end = start + len(text[text.index('(')+1:].split(')')[0])
+        if after in text:
+            offset = text.index(after) + len(after)
+            start += offset
+            end = start + len(text[offset:].split(')')[0])
             cursor.setPosition(start)
             cursor.setPosition(end,QTextCursor.KeepAnchor)
         self.equation_input.setTextCursor(cursor)
@@ -606,7 +641,7 @@ class ModelEquationTab(BaseTab):
 
                 
                 # 正規表現で変数名候補を検出
-                detected_vars = variable_names(right_side)
+                detected_vars = variable_names(right_side, getattr(self.parent, 'model_functions', {}))
 
                 
                 # 結果変数以外だけを入力変数として追加
@@ -651,7 +686,7 @@ class ModelEquationTab(BaseTab):
             if hasattr(self.parent, 'partial_derivative_tab'):
                 self.parent.partial_derivative_tab.update_equation_display()
             if hasattr(self.parent, 'report_tab'):
-                self.parent.report_tab.update_report()
+                self.parent.report_tab.update_report_if_current()
             if hasattr(self.parent, 'uncertainty_calculation_tab'):
                 self.parent.uncertainty_calculation_tab.update_result_combo()
                 self.parent.uncertainty_calculation_tab.update_value_combo()
@@ -671,7 +706,7 @@ class ModelEquationTab(BaseTab):
             left = self._normalize_variable_name(left)
             right = right.strip()
             result_vars.append(left)
-            for var in variable_names(right):
+            for var in variable_names(right, getattr(self.parent, 'model_functions', {})):
                 normalized_var = self._normalize_variable_name(var)
                 if normalized_var and normalized_var != left:
                     input_vars.add(normalized_var)

@@ -1,5 +1,5 @@
 from src.utils.equation_handler import EquationHandler
-from src.utils.model_expression import parse_expression, variable_names, split_equations
+from src.utils.model_expression import split_equations
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QGroupBox,
                              QTableWidget, QTableWidgetItem, QHeaderView,
                              QTextEdit)
@@ -127,17 +127,15 @@ class PartialDerivativeTab(BaseTab):
                 if not target_eq:
                     continue
                 
-                target_eq = EquationHandler(self.parent).resolve_equation(result_var,equations)
+                handler = EquationHandler(self.parent)
+                target_eq = handler.resolve_equation(result_var,equations)
                 # 展開した元の入力に対する偏微分を表示する。
                 left_side, right_side = target_eq.split('=', 1)
                 left_side = left_side.strip()
                 right_side = normalize_equation_text(right_side.strip())
                 
-                symbols = {name:sp.Symbol(name,real=True) for name in variable_names(right_side)}
-
-                # 結果変数の式を解析
                 expr_str = right_side.replace('^', '**')
-                expr = parse_expression(expr_str, symbols)
+                symbols, expr = handler.parse_rhs(expr_str, handler.get_variables_from_equation(target_eq), result_var)
                 
                 # 各変数について偏微分を計算
                 for var in symbols:

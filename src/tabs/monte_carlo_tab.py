@@ -1,18 +1,20 @@
-from src.utils.model_expression import parse_expression
 from src.utils.ui_translation import tr_ui
 from PySide6.QtWidgets import QMessageBox
 from src.utils.correlation_utils import build_correlation_matrix, validate_correlation_matrix
 import traceback
 import math
+import copy
 import secrets
 from datetime import datetime, timezone
 
 import numpy as np
 import sympy as sp
-from PySide6.QtCore import Qt
+from src.utils.model_functions import ModelFunctionCall
+from PySide6.QtCore import Qt, QByteArray, QBuffer, QIODevice
 from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import (
     QComboBox,
+    QApplication,
     QFormLayout,
     QGroupBox,
     QHBoxLayout,
@@ -21,6 +23,9 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QFileDialog,
     QSpinBox,
+    QProgressDialog,
+    QScrollArea,
+    QTextBrowser,
     QVBoxLayout,
     QWidget,
 )
@@ -32,6 +37,9 @@ from src.utils.equation_normalizer import normalize_equation_text
 from src.utils.translation_keys import *
 from src.utils.value_handler import ValueHandler
 from src.utils.variable_utils import get_distribution_translation_key
+from src.utils.monte_carlo_validation import run_monte_carlo, gum_result, compare, input_fingerprint
+from src.utils.monte_carlo_report import validation_html, comparison_document
+from src.utils.config_loader import ConfigLoader
 
 
 class HistogramWidget(QWidget):
@@ -298,7 +306,7 @@ class HistogramWidget(QWidget):
 
 
 class MonteCarloTab(BaseTab):
-    DEFAULT_SAMPLE_COUNT = 100000
+    DEFAULT_SAMPLE_COUNT = 2000000
     _SQRT2 = math.sqrt(2.0)
     _EPSILON = 1e-12
 
@@ -309,11 +317,20 @@ class MonteCarloTab(BaseTab):
         self.equation_handler = EquationHandler(parent)
         self._has_simulation_result = False
         self._last_simulation_key = None
+        self._comparison_records = {}
+        self._running = False
+        self._rng = np.random
         self.setup_ui()
         self.refresh_controls()
 
     def setup_ui(self):
-        layout = QVBoxLayout(self)
+        outer = QVBoxLayout(self)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        content = QWidget()
+        scroll.setWidget(content)
+        outer.addWidget(scroll)
+        layout = QVBoxLayout(content)
 
         self.settings_group = QGroupBox()
         settings_layout = QFormLayout()
@@ -329,16 +346,50 @@ class MonteCarloTab(BaseTab):
         settings_layout.addRow(self.variable_label, self.variable_combo)
 
         self.samples_spin = QSpinBox()
-        self.samples_spin.setRange(100, 500000)
+        self.samples_spin.setRange(100, 10000000)
         self.samples_spin.setValue(self.DEFAULT_SAMPLE_COUNT)
         self.samples_spin.setSingleStep(1000)
         self.samples_spin.valueChanged.connect(self.on_selection_changed)
         self.samples_label = QLabel()
         settings_layout.addRow(self.samples_label, self.samples_spin)
 
+        self.mode_combo = QComboBox()
+        self.mode_combo.addItem('', 'adaptive')
+        self.mode_combo.addItem('', 'fixed')
+        self.mode_label = QLabel()
+        settings_layout.addRow(self.mode_label, self.mode_combo)
+        self.probability_combo = QComboBox()
+        self.probability_combo.setEditable(True)
+        self.probability_combo.addItems(['95', '95.45', '99'])
+        self.probability_label = QLabel()
+        settings_layout.addRow(self.probability_label, self.probability_combo)
+        self.interval_combo = QComboBox()
+        self.interval_combo.addItem('', 'equal_tail')
+        self.interval_combo.addItem('', 'shortest')
+        self.interval_label = QLabel()
+        settings_layout.addRow(self.interval_label, self.interval_combo)
+        self.tolerance_combo = QComboBox()
+        self.tolerance_combo.addItem('', 1)
+        self.tolerance_combo.addItem('', 2)
+        self.tolerance_combo.addItem('', 'manual')
+        self.tolerance_combo.setCurrentIndex(1)
+        self.tolerance_label = QLabel()
+        settings_layout.addRow(self.tolerance_label, self.tolerance_combo)
+        self.tolerance_edit = QLineEdit()
+        self.tolerance_edit.setEnabled(False)
+        self.tolerance_value_label = QLabel()
+        settings_layout.addRow(self.tolerance_value_label, self.tolerance_edit)
+        self.mode_combo.currentIndexChanged.connect(self.on_selection_changed)
+        self.probability_combo.currentTextChanged.connect(self.on_selection_changed)
+        self.interval_combo.currentIndexChanged.connect(self.on_selection_changed)
+        self.tolerance_combo.currentIndexChanged.connect(self.on_selection_changed)
+        self.tolerance_combo.currentIndexChanged.connect(
+            lambda: self.tolerance_edit.setEnabled(self.tolerance_combo.currentData() == 'manual'))
+        self.tolerance_edit.textChanged.connect(self.on_selection_changed)
+
         self.run_button = QPushButton()
         self.run_button.clicked.connect(self.run_simulation)
-        self.save_trial_button = QPushButton(tr_ui('試行結果を保存…'))
+        self.save_trial_button = QPushButton(tr_ui('比較結果を保存…'))
         self.save_trial_button.setEnabled(False)
         self.save_trial_button.clicked.connect(self.save_trial)
         run_layout = QHBoxLayout()
@@ -393,11 +444,33 @@ class MonteCarloTab(BaseTab):
         stats_layout.addRow(self.trial_note)
         self.stats_group.setLayout(stats_layout)
         layout.addWidget(self.stats_group)
+        self.comparison_display = QTextBrowser()
+        self.comparison_display.setMinimumHeight(470)
+        self.comparison_display.hide()
+        layout.insertWidget(1, self.comparison_display)
 
         self.retranslate_ui()
 
     def retranslate_ui(self):
-        self.save_trial_button.setText(tr_ui('試行結果を保存…'))
+        for widget, source in (
+            (self.mode_label, tr_ui('試行方法')),
+            (self.probability_label, tr_ui('包含確率（%）')),
+            (self.interval_label, tr_ui('検証に使う区間')),
+            (self.tolerance_label, tr_ui('比較許容差の設定')),
+            (self.tolerance_value_label, tr_ui('直接指定の許容差 δ')),
+        ):
+            widget.setText(source)
+        for combo, labels in (
+            (self.mode_combo, [tr_ui('適応計算（JCGM 101）'), tr_ui('固定試行数（分布の確認）')]),
+            (self.interval_combo, [tr_ui('両側等確率区間'), tr_ui('最短包含区間')]),
+            (self.tolerance_combo, [tr_ui('自動：uの有効数字1桁'), tr_ui('自動：uの有効数字2桁'), tr_ui('数値を直接指定')]),
+        ):
+            combo.blockSignals(True)
+            for index, label in enumerate(labels):
+                combo.setItemText(index, label)
+            combo.blockSignals(False)
+        self.tolerance_edit.setPlaceholderText(tr_ui('正の数値・出力量と同じ単位（例：0.005）'))
+        self.save_trial_button.setText(tr_ui('比較結果を保存…'))
         self.seed_label.setText(tr_ui('乱数シード'))
         self.advanced_button.setText(tr_ui('詳細な試行条件'))
         self.seed_edit.setPlaceholderText(tr_ui('空欄は自動。再現する場合は保存した乱数シードを指定'))
@@ -406,23 +479,25 @@ class MonteCarloTab(BaseTab):
         self.stats_group.setTitle(self.tr(MONTE_CARLO_STATS))
         self.value_label.setText(self.tr(CALIBRATION_POINT) + ":")
         self.variable_label.setText(self.tr(RESULT_VARIABLE) + ":")
-        self.samples_label.setText(self.tr(MONTE_CARLO_SAMPLES) + ":")
+        self.samples_label.setText(tr_ui('試行数（適応計算では上限）') + ':')
         self.run_button.setText(self.tr(MONTE_CARLO_RUN))
         self.mean_label.setText(self.tr(MONTE_CARLO_MEAN) + ":")
         self.std_label.setText(self.tr(MONTE_CARLO_STD) + ":")
-        self.interval95_label.setText(self.tr(MONTE_CARLO_INTERVAL_95) + ":")
-        self.interval95_empirical_label.setText(self.tr(MONTE_CARLO_INTERVAL_95_EMPIRICAL) + ":")
+        self.interval95_label.setText(tr_ui('GUMの比較区間') + ':')
+        self.interval95_empirical_label.setText(tr_ui('MCの包含区間') + ':')
         self.min_label.setText(self.tr(MONTE_CARLO_MIN) + ":")
         self.max_label.setText(self.tr(MONTE_CARLO_MAX) + ":")
         self.histogram_widget.set_empty_text(self.tr(MONTE_CARLO_NO_DATA))
         self.histogram_widget.set_legend_labels(
             "1σ",
-            "95%",
-            self.tr(MONTE_CARLO_INTERVAL_95_EMPIRICAL),
+            tr_ui('GUMの比較区間'),
+            tr_ui('MCの包含区間'),
             self.tr(MONTE_CARLO_NORMAL_CURVE),
             self.tr(MONTE_CARLO_MEDIAN),
         )
         self.refresh_controls()
+        if getattr(self, '_trial_record', None):
+            self._display_trial()
 
     def showEvent(self, event):
         self.refresh_controls()
@@ -437,6 +512,9 @@ class MonteCarloTab(BaseTab):
             self._invalidate_results(clear_display=True)
             return
         if self._has_simulation_result and previous_key != current_key:
+            self._invalidate_results(clear_display=True)
+        record = getattr(self, '_trial_record', None)
+        if record is not None and self.comparison_record(*current_key[:2]) is None:
             self._invalidate_results(clear_display=True)
 
     def update_value_combo(self):
@@ -471,6 +549,8 @@ class MonteCarloTab(BaseTab):
         self.variable_combo.blockSignals(False)
 
     def on_selection_changed(self, *_):
+        if self.sender() not in (self.value_combo, self.variable_combo):
+            self._comparison_records.pop((self.variable_combo.currentText(), self.value_combo.currentIndex()), None)
         self._invalidate_results(clear_display=True)
 
     def _current_selection_key(self):
@@ -500,6 +580,9 @@ class MonteCarloTab(BaseTab):
         self.histogram_widget.set_normal_curve(None, None)
         self.histogram_widget.set_median_line(None)
         self.histogram_widget.clear_data()
+        if hasattr(self, 'comparison_display'):
+            self.comparison_display.clear()
+            self.comparison_display.hide()
 
     @staticmethod
     def _format_number(value):
@@ -530,11 +613,11 @@ class MonteCarloTab(BaseTab):
 
         if key == RECTANGULAR_DISTRIBUTION:
             half_width = standard_uncertainty * np.sqrt(3.0)
-            return np.random.uniform(central - half_width, central + half_width, sample_count)
+            return self._rng.uniform(central - half_width, central + half_width, sample_count)
 
         if key == TRIANGULAR_DISTRIBUTION:
             half_width = standard_uncertainty * np.sqrt(6.0)
-            return np.random.triangular(
+            return self._rng.triangular(
                 central - half_width,
                 central,
                 central + half_width,
@@ -543,10 +626,10 @@ class MonteCarloTab(BaseTab):
 
         if key == U_DISTRIBUTION:
             half_width = standard_uncertainty * np.sqrt(2.0)
-            beta_values = np.random.beta(0.5, 0.5, sample_count)
+            beta_values = self._rng.beta(0.5, 0.5, sample_count)
             return central + (2.0 * beta_values - 1.0) * half_width
 
-        return np.random.normal(central, standard_uncertainty, sample_count)
+        return self._rng.normal(central, standard_uncertainty, sample_count)
 
     def _read_correlation_value(self, matrix, var_i, var_j):
         if not isinstance(matrix, dict):
@@ -574,20 +657,25 @@ class MonteCarloTab(BaseTab):
 
     def _generate_correlated_normal_scores(self, correlation_matrix, sample_count):
         matrix = validate_correlation_matrix(correlation_matrix)
+        if np.array_equal(matrix, np.eye(len(matrix))):
+            return self._rng.normal(size=(sample_count, len(matrix)))
         eigenvalues, eigenvectors = np.linalg.eigh(matrix)
         transform = eigenvectors @ np.diag(np.sqrt(np.maximum(eigenvalues, 0)))
-        independent = np.random.normal(size=(sample_count, len(matrix)))
+        independent = self._rng.normal(size=(sample_count, len(matrix)))
         return independent @ transform.T
 
     @staticmethod
     def _standard_normal_cdf(values):
-        flat = np.asarray(values, dtype=float).reshape(-1)
-        cdf_flat = np.fromiter(
-            (0.5 * (1.0 + math.erf(float(value) / MonteCarloTab._SQRT2)) for value in flat),
-            dtype=float,
-            count=flat.size,
-        )
-        return cdf_flat.reshape(np.asarray(values).shape)
+        scores = np.asarray(values, dtype=float)
+        scaled = scores.reshape(-1) / MonteCarloTab._SQRT2
+        # Bound the temporary Python floats, including at the maximum trial count.
+        block_size = 65536
+        for start in range(0, scaled.size, block_size):
+            block = scaled[start:start + block_size]
+            block[:] = np.fromiter(map(math.erf, block.tolist()), dtype=float, count=block.size)
+        scaled += 1.0
+        scaled *= 0.5
+        return scaled.reshape(scores.shape)
 
     def _transform_from_normal_scores(
         self,
@@ -600,6 +688,9 @@ class MonteCarloTab(BaseTab):
             return np.full(normal_scores.shape[0], central, dtype=float)
 
         key = get_distribution_translation_key(distribution_key) or distribution_key
+        if key not in (RECTANGULAR_DISTRIBUTION, TRIANGULAR_DISTRIBUTION, U_DISTRIBUTION):
+            return central + standard_uncertainty * normal_scores
+
         probabilities = np.clip(self._standard_normal_cdf(normal_scores), self._EPSILON, 1.0 - self._EPSILON)
 
         if key == RECTANGULAR_DISTRIBUTION:
@@ -615,11 +706,8 @@ class MonteCarloTab(BaseTab):
             )
             return central + triangular * half_width
 
-        if key == U_DISTRIBUTION:
-            half_width = standard_uncertainty * np.sqrt(2.0)
-            return central + half_width * np.sin(np.pi * (probabilities - 0.5))
-
-        return central + standard_uncertainty * normal_scores
+        half_width = standard_uncertainty * np.sqrt(2.0)
+        return central + half_width * np.sin(np.pi * (probabilities - 0.5))
 
     def _sample_input_variable(self, variable, sample_count):
         central_raw = self.value_handler.get_central_value(variable)
@@ -715,21 +803,27 @@ class MonteCarloTab(BaseTab):
         if not variables:
             raise ValueError(f"No input variables: {result_variable}")
 
-        symbols = {var: sp.Symbol(var, real=True) for var in variables}
         expression = normalize_equation_text(right_side).replace("^", "**")
-        sympy_expr = parse_expression(expression, symbols)
+        symbols, sympy_expr = self.equation_handler.parse_rhs(expression, variables, result_variable)
         ordered_symbols = [symbols[var] for var in variables]
 
         sampled_values = self._sample_input_variables(variables, sample_count)
         evaluator = sp.lambdify(ordered_symbols, sympy_expr, modules="numpy", dummify=True)
         result = evaluator(*sampled_values)
 
+        if np.iscomplexobj(result):
+            raise ValueError(tr_ui('モデルの計算結果が複素数です。入力範囲と式を確認してください。'))
         result_array = np.asarray(result, dtype=float)
         if result_array.ndim == 0:
             result_array = np.full(sample_count, float(result_array), dtype=float)
+        if sympy_expr.has(ModelFunctionCall) and not np.isfinite(result_array).all():
+            raise ValueError(tr_ui('モデル関数の有効範囲外の試行があります。'))
         return result_array.reshape(-1)
 
     def run_simulation(self):
+        if self._running:
+            return
+        progress = None
         try:
             result_variable = self.variable_combo.currentText().strip()
             value_index = self.value_combo.currentIndex()
@@ -739,69 +833,84 @@ class MonteCarloTab(BaseTab):
 
             self.value_handler.current_value_index = value_index
             sample_count = int(self.samples_spin.value())
+            try:
+                probability = float(self.probability_combo.currentText().strip().rstrip('%')) / 100
+            except ValueError:
+                raise ValueError(tr_ui('包含確率は0%より大きく100%未満にしてください')) from None
+            if not math.isfinite(probability) or not 0 < probability < 1:
+                raise ValueError(tr_ui('包含確率は0%より大きく100%未満にしてください'))
+            interval = self.interval_combo.currentData()
+            tolerance_setting = self.tolerance_combo.currentData()
+            try:
+                tolerance = float(self.tolerance_edit.text()) if tolerance_setting == 'manual' else None
+            except ValueError:
+                raise ValueError(tr_ui('数値許容差は正の有限の数値を指定してください。')) from None
+            if tolerance is not None and (not math.isfinite(tolerance) or tolerance <= 0):
+                raise ValueError(tr_ui('数値許容差は正の有限の数値を指定してください。'))
             seed = int(self.seed_edit.text()) if self.seed_edit.text().strip() else secrets.randbits(32)
             if not 0<=seed<2**32:raise ValueError('乱数シードは0以上2^32未満の整数にしてください')
-            previous_random_state = np.random.get_state()
+            if hasattr(self.parent, 'refresh_references'):
+                self.parent.refresh_references()
+            project = copy.deepcopy(self.parent.get_save_data())
+            gum = gum_result(project, result_variable, value_index, probability)
+            sampling_consistent = self._sampling_matches_gum_covariance(result_variable)
+            self._invalidate_results()
+            self._running = True
+            progress = QProgressDialog(tr_ui('モンテカルロ計算中'), tr_ui('中断'), 0, sample_count, self)
+            progress.setWindowTitle(tr_ui('GUM / モンテカルロ比較'))
+            progress.setWindowModality(Qt.ApplicationModal)
+            progress.setMinimumDuration(0)
+            progress.setAutoClose(False)
+            progress.setAutoReset(False)
+
+            def report_progress(count, limit):
+                progress.setValue(count)
+                progress.setLabelText(tr_ui('試行数 {0} / 上限 {1}').format(count, limit))
+                QApplication.processEvents()
+                return not progress.wasCanceled()
+
+            previous_rng = self._rng
             try:
-                np.random.seed(seed)
-                samples = self._evaluate_result_samples(result_variable, sample_count)
+                self._rng = np.random.RandomState(seed)
+                simulation = run_monte_carlo(
+                    lambda count: self._evaluate_result_samples(result_variable, count),
+                    probability=probability, interval=interval, max_trials=sample_count,
+                    adaptive=self.mode_combo.currentData() == 'adaptive',
+                    digits=1 if tolerance_setting == 'manual' else tolerance_setting,
+                    tolerance=tolerance, progress=report_progress)
             finally:
-                np.random.set_state(previous_random_state)
-
-            finite_samples = samples[np.isfinite(samples)]
-            if finite_samples.size == 0:
-                self._invalidate_results(clear_display=True)
-                return
-
-            mean_value = float(np.mean(finite_samples))
-            std_value = float(np.std(finite_samples, ddof=1)) if finite_samples.size > 1 else 0.0
-            sigma_bounds = (mean_value - std_value, mean_value + std_value)
-            interval95_bounds = (
-                mean_value - 1.96 * std_value,
-                mean_value + 1.96 * std_value,
-            )
-            empirical_interval95_bounds = np.percentile(finite_samples, [2.5, 97.5])
-
-            self.histogram_widget.set_data(finite_samples)
-            self.histogram_widget.set_reference_lines(
-                sigma_bounds,
-                interval95_bounds,
-                empirical_interval95_bounds,
-            )
-            self.histogram_widget.set_normal_curve(mean_value, std_value)
-            self.histogram_widget.set_median_line(float(np.median(finite_samples)))
-            self.mean_text.setText(self._format_number(mean_value))
-            self.std_text.setText(self._format_number(std_value))
-            self.interval95_text.setText(
-                f"[{self._format_number(interval95_bounds[0])}, {self._format_number(interval95_bounds[1])}]"
-            )
-            self.interval95_empirical_text.setText(
-                f"[{self._format_number(float(empirical_interval95_bounds[0]))}, {self._format_number(float(empirical_interval95_bounds[1]))}]"
-            )
-            self.min_text.setText(self._format_number(float(np.min(finite_samples))))
-            self.max_text.setText(self._format_number(float(np.max(finite_samples))))
+                self._rng = previous_rng
+            finite_samples = simulation.pop('samples')
+            summary = simulation['summary']
             self._has_simulation_result = True
             self._last_simulation_key = (result_variable, value_index, sample_count)
-            from src.utils.output_covariance import evaluate_outputs
-            try:
-                _, covariance, _ = evaluate_outputs(self.parent,value_index,[result_variable])
-                first_u = float(max(0,covariance[0,0])**.5)
-            except Exception:
-                first_u = None
-            self._trial_record = dict(kind='monte_carlo_trial',version=1,
+            self._trial_record = dict(kind='monte_carlo_trial',version=2,
                 created_utc=datetime.now(timezone.utc).isoformat(),result=result_variable,
                 point=self.parent.value_names[value_index],samples_requested=sample_count,
-                finite_samples=len(finite_samples),seed=seed,numpy_version=np.__version__,
+                point_index=value_index, finite_samples=simulation['finite_samples'],
+                seed=seed,numpy_version=np.__version__, probability=probability,
+                tolerance_mode='manual' if tolerance_setting == 'manual' else 'auto',
+                digits=None if tolerance_setting == 'manual' else tolerance_setting,
+                mode=self.mode_combo.currentData(), unit=project['variable_values'][result_variable].get('unit', ''),
                 sampling_assumption='Linked statistical estimates use a multivariate normal approximation; other inputs use configured marginals and Gaussian copula.',
-                mean=mean_value,standard_uncertainty=std_value,
-                equal_tail_95_interval=[float(x) for x in empirical_interval95_bounds],first_order_u=first_u,
-                project=self.parent.get_save_data() if hasattr(self.parent,'get_save_data') else {})
+                mean=None if summary is None else summary['mean'],
+                standard_uncertainty=None if summary is None else summary['u'], first_order_u=gum['u'],
+                simulation=simulation, gum=gum,
+                sampling_matches_gum_covariance=sampling_consistent,
+                comparison=compare(gum, simulation, interval, sampling_consistent),
+                input_fingerprint=input_fingerprint(project), project=project)
+            self._trial_record['calculation_precision'] = ConfigLoader().get_precision()
+            if probability == .95 and summary is not None:
+                self._trial_record['equal_tail_95_interval'] = summary['intervals']['equal_tail']
+            self._comparison_records[result_variable, value_index] = self._trial_record
+            if summary is not None:
+                self.histogram_widget.set_data(finite_samples)
+                self.histogram_widget.set_normal_curve(summary['mean'], summary['u'])
+                self.histogram_widget.set_median_line(float(np.median(finite_samples)))
+            self._display_trial()
             if hasattr(self.parent,'calculation_input_signature'):
                 self.parent._calculation_input_signature=self.parent.calculation_input_signature()
             self.save_trial_button.setEnabled(True)
-            text=f'乱数シード {seed} / 有効な試行 {len(finite_samples)}/{sample_count}'
-            if first_u is not None:text+=f' / 一次計算のu {first_u:.7g}'
-            self.trial_note.setText(text+'\n統計的な入力元は多変量正規近似。包含区間の妥当性を自動判定したものではありません。')
 
         except Exception as e:
             self._invalidate_results(clear_display=True)
@@ -810,12 +919,75 @@ class MonteCarloTab(BaseTab):
                 f"Monte Carlo simulation error: {str(e)}",
                 details=traceback.format_exc(),
             )
+        finally:
+            if progress is not None:
+                progress.close()
+                progress.deleteLater()
+            self._running = False
+
+    def _sampling_matches_gum_covariance(self, result_variable):
+        """A Gaussian copula parameter is not Pearson correlation after a nonlinear marginal transform."""
+        equation = self.equation_handler.get_target_equation(result_variable)
+        variables = self.equation_handler.get_variables_from_equation(equation.split('=', 1)[1])
+        variables = [name for name in variables if float(self.value_handler.get_standard_uncertainty(name) or 0) > 0]
+        if len(variables) < 2:
+            return True
+        matrix = self._build_correlation_matrix(variables)
+        nonnormal = [self._resolve_distribution_key(name) in (
+            RECTANGULAR_DISTRIBUTION, TRIANGULAR_DISTRIBUTION, U_DISTRIBUTION) for name in variables]
+        for i in range(len(variables)):
+            for j in range(i):
+                if matrix[i, j] != 0 and (nonnormal[i] or nonnormal[j]):
+                    return False
+        return True
+
+    def _display_trial(self):
+        record = self._trial_record
+        summary = record['simulation']['summary']
+        self.comparison_display.setHtml(validation_html(record))
+        self.comparison_display.show()
+        self.interval95_label.setText(tr_ui('GUMの比較区間') + ':')
+        selected = record['comparison']['interval']
+        label = tr_ui('両側等確率区間') if selected == 'equal_tail' else tr_ui('最短包含区間')
+        self.interval95_empirical_label.setText(f"MC {record['probability'] * 100:g}% {label}:")
+        self.histogram_widget.set_legend_labels(
+            '1σ', tr_ui('GUMの比較区間'), label,
+            self.tr(MONTE_CARLO_NORMAL_CURVE), self.tr(MONTE_CARLO_MEDIAN))
+        def bounds_text(bounds):
+            return '--' if bounds is None else '[' + ', '.join(self._format_number(x) for x in bounds) + ']'
+        self.interval95_text.setText(bounds_text(record['gum']['interval']))
+        if summary is not None:
+            self.mean_text.setText(self._format_number(summary['mean']))
+            self.std_text.setText(self._format_number(summary['u']))
+            self.min_text.setText(self._format_number(summary['minimum']))
+            self.max_text.setText(self._format_number(summary['maximum']))
+            self.interval95_empirical_text.setText(bounds_text(summary['intervals'][selected]))
+            self.histogram_widget.set_reference_lines(
+                (summary['mean'] - summary['u'], summary['mean'] + summary['u']),
+                record['gum']['interval'], summary['intervals'][selected])
+
+    def comparison_record(self, result, point):
+        """Only attach a trial to the exact model and point it was run for."""
+        record = self._comparison_records.get((result, point))
+        if (record is not None and record['input_fingerprint'] == input_fingerprint(self.parent.get_save_data())
+                and record['calculation_precision'] == ConfigLoader().get_precision()):
+            return record
+        return None
 
     def save_trial(self):
         if not getattr(self,'_trial_record',None):return
-        path,_=QFileDialog.getSaveFileName(self,'MCの試行条件・比較結果を保存','','JSON (*.json)')
+        path,_=QFileDialog.getSaveFileName(self,tr_ui('MCの比較結果を保存'),'','HTML (*.html)')
         if not path:return
-        from src.utils.project_io import atomic_write_json
         try:
-            atomic_write_json(path,self._trial_record)
-        except Exception as error:QMessageBox.warning(self,'保存できません',str(error))
+            if not path.lower().endswith(('.html', '.htm')):
+                path += '.html'
+            image_data = QByteArray()
+            buffer = QBuffer(image_data)
+            buffer.open(QIODevice.WriteOnly)
+            if not self.histogram_widget.grab().save(buffer, 'PNG'):
+                raise ValueError(tr_ui('グラフを保存できません。'))
+            buffer.close()
+            markup = comparison_document(self._trial_record, bytes(image_data.toBase64()).decode('ascii'))
+            from pathlib import Path
+            Path(path).write_text(markup, encoding='utf-8')
+        except Exception as error:QMessageBox.warning(self,tr_ui('保存できません'),str(error))

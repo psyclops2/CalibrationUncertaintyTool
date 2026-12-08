@@ -33,7 +33,7 @@ def regression_project():
     ys=[-.171,-.169,-.166,-.159,-.164,-.165,-.156,-.157,-.159,-.161,-.160]
     return dict(last_equation='y=a',variables=['y','a'],result_variables=['y'],value_names=['p'],value_count=1,
         regressions={'curve':dict(id='curve1',x_unit='K',y_unit='K',data=[dict(x=x,y=y,ux=0) for x,y in zip(xs,ys)])},
-        variable_values={'y':dict(type='result',unit='K',values=[{'coverage':{'method':'student','probability':.95}}]),
+        variable_values={'y':dict(type='result',unit='K',coverage={'method':'student','probability':.95},values=[{}]),
                          'a':dict(type='A',unit='K',values=[{'input_source':dict(kind='regression',model_id='curve1',x_expression='10')}])})
 
 

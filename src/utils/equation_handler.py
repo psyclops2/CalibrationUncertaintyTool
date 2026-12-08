@@ -1,5 +1,6 @@
 ﻿import sympy as sp
 import traceback
+from functools import lru_cache
 import re
 from decimal import Decimal, InvalidOperation
 from .equation_normalizer import normalize_equation_text, normalize_variable_name
@@ -7,6 +8,22 @@ from .quantity_notation import IDENTIFIER
 from .config_loader import ConfigLoader
 from .app_logger import log_error
 from .model_expression import parse_expression, variable_names, split_equations
+
+@lru_cache(maxsize=128)
+def _parse_equation(rhs, variables, definitions=()):
+    symbols = {name: sp.Symbol(name, real=True) for name in variables}
+    return symbols, parse_expression(rhs, symbols, {name: dict(fields) for name, fields in definitions})
+
+
+@lru_cache(maxsize=512)
+def _differentiate(expression, symbol):
+    return sp.diff(expression, symbol)
+
+
+@lru_cache(maxsize=512)
+def _sympy_float(text, precision):
+    return sp.Float(text, precision)
+
 
 class EquationHandler:
     def __init__(self, main_window):
@@ -92,62 +109,68 @@ class EquationHandler:
                 raise ValueError('段階計算が循環しています: ' + ' → '.join(stack + [name]))
             if name in cache:
                 return cache[name]
+            rhs = definitions[name]
+            if self.model_functions:
+                self.parse_rhs(rhs, variable_names(rhs, self.model_functions), name)
+
             def substitute(match):
                 word = match.group(0)
                 # Do not interpret the exponent of a numeric literal as a variable.
-                if match.start() and definitions[name][match.start()-1] in '0123456789.':
+                if match.start() and rhs[match.start()-1] in '0123456789.':
                     return word
                 if word in definitions:
                     return '(' + expand(word, stack + [name]) + ')'
                 return word
-            cache[name] = token.sub(substitute, definitions[name])
+            cache[name] = token.sub(substitute, rhs)
             return cache[name]
 
         return f'{target_var} = {expand(target_var, [])}'
 
-    def _to_sympy_number(self, value):
-        """蜈･蜉帛､繧奪ecimal邨檎罰縺ｧSymPy謨ｰ蛟､縺ｸ螟画鋤縺吶ｋ"""
-        if value == '':
-            return None
-        try:
-            decimal_value = Decimal(value)
-        except (InvalidOperation, TypeError, ValueError):
-            return None
-
-        precision = ConfigLoader().get_precision()
-        return sp.Float(str(decimal_value), precision)
+    def _substitute_central_values(self, expression, symbols, variables, value_handler):
+        precision = None
+        for var in variables:
+            central_value = value_handler.get_central_value(var)
+            if central_value == '':
+                continue
+            try:
+                decimal_value = Decimal(central_value)
+            except (InvalidOperation, TypeError, ValueError):
+                return None
+            if precision is None:
+                precision = ConfigLoader.read_cached().get_precision()
+            sympy_value = _sympy_float(str(decimal_value), precision)
+            # Keep sequential substitution so intermediate rounding follows model order.
+            expression = expression.xreplace({symbols[var]: sympy_value})
+        return expression
 
     def get_variables_from_equation(self, equation):
-        return variable_names(self._extract_rhs_expression(equation))
+        return variable_names(self._extract_rhs_expression(equation), self.model_functions)
+
+    @property
+    def model_functions(self):
+        return getattr(self.main_window, 'model_functions', {})
+
+    def parse_rhs(self, rhs, variables, result_name=None):
+        definitions = tuple((name, tuple(sorted(fields.items())))
+                            for name, fields in sorted(self.model_functions.items()))
+        symbols, expression = _parse_equation(rhs, tuple(variables), definitions)
+        if definitions:
+            from .model_functions import check_model_function_units
+            infos = getattr(self.main_window, 'variable_values', {})
+            units = {name: infos.get(name, {}).get('unit', '') for name in variables}
+            check_model_function_units(expression, units, infos.get(result_name, {}).get('unit', ''))
+        return symbols, expression
 
     def calculate_sensitivity(self, equation, target_var, variables, value_handler):
         """感度係数を計算する。"""
         try:
-            # 螟画焚繧担ymbol縺ｨ縺励※螳夂ｾｩ
-            symbols = {}
-            for var in variables:
-                symbols[var] = sp.Symbol(var, real=True)
-
-            # 蠑上ｒ隗｣譫撰ｼ・繧・*縺ｫ螟画鋤・・
             expr_str = self._extract_rhs_expression(equation)
             if not expr_str:
                 return ''
-            expr = parse_expression(expr_str, symbols)
-
-            # 蛛丞ｾｮ蛻・ｒ險育ｮ・
-            derivative = sp.diff(expr, symbols[target_var])
-
-            # 蜷・､画焚縺ｫ荳ｭ螟ｮ蛟､繧剃ｻ｣蜈･
-            for var in variables:
-                central_value = value_handler.get_central_value(var)
-                if central_value == '':
-                    continue
-                sympy_value = self._to_sympy_number(central_value)
-                if sympy_value is None:
-                    return ''
-                derivative = derivative.subs(symbols[var], sympy_value)
-
-            return derivative
+            symbols, expr = self.parse_rhs(expr_str, variables, equation.partition('=')[0].strip())
+            derivative = _differentiate(expr, symbols[target_var])
+            result = self._substitute_central_values(derivative, symbols, variables, value_handler)
+            return '' if result is None else result
 
         except Exception as e:
             log_error(f"諢溷ｺｦ菫よ焚險育ｮ励お繝ｩ繝ｼ: {str(e)}", details=traceback.format_exc())
@@ -156,26 +179,13 @@ class EquationHandler:
     def calculate_result_central_value(self, equation, variables, value_handler):
         """計算結果変数の中心値を計算する。"""
         try:
-            # 螟画焚繧担ymbol縺ｨ縺励※螳夂ｾｩ
-            symbols = {}
-            for var in variables:
-                symbols[var] = sp.Symbol(var, real=True)
-
-            # 蠑上ｒ隗｣譫撰ｼ・繧・*縺ｫ螟画鋤・・
             expr_str = self._extract_rhs_expression(equation)
             if not expr_str:
                 return ''
-            expr = parse_expression(expr_str, symbols)
-
-            # 蜷・､画焚縺ｫ荳ｭ螟ｮ蛟､繧剃ｻ｣蜈･
-            for var in variables:
-                central_value = value_handler.get_central_value(var)
-                if central_value == '':
-                    continue
-                sympy_value = self._to_sympy_number(central_value)
-                if sympy_value is None:
-                    return ''
-                expr = expr.subs(symbols[var], sympy_value)
+            symbols, expr = self.parse_rhs(expr_str, variables, equation.partition('=')[0].strip())
+            expr = self._substitute_central_values(expr, symbols, variables, value_handler)
+            if expr is None:
+                return ''
             try:
                 return expr.evalf()
             except (TypeError, ValueError):

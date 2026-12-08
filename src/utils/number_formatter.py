@@ -1,7 +1,78 @@
-from decimal import Decimal, ROUND_HALF_UP, ROUND_UP, ROUND_DOWN
+import math
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP, ROUND_UP, ROUND_DOWN
 from .config_loader import ConfigLoader
 import traceback
 from .app_logger import log_error
+
+INFINITE_DOF_THRESHOLD = 1e12
+
+
+def normalize_zero_decimal(value: Decimal) -> Decimal:
+    """Normalize zero Decimal values (e.g. Decimal('0E+27')) to Decimal('0')."""
+    if value == 0:
+        return Decimal('0')
+    return value
+
+
+def format_zero_safe_str(value) -> str:
+    """Format zero values cleanly ('0' or plain '0.00', never '0E+27' or '-0.00')."""
+    if value is None:
+        return ""
+    if isinstance(value, Decimal):
+        if not value.is_finite():
+            return str(value)
+        if value == 0:
+            raw = str(value)
+            if 'e' in raw.lower():
+                return "0"
+            return raw.lstrip('+-') or "0"
+        return str(value)
+    if isinstance(value, (int, float)):
+        if isinstance(value, float) and not math.isfinite(value):
+            return str(value)
+        if value == 0:
+            return "0"
+        return str(value)
+    if isinstance(value, str):
+        text = value.strip()
+        if not text:
+            return ""
+        try:
+            dec = Decimal(text)
+        except (InvalidOperation, ValueError):
+            return value
+        if dec.is_finite() and dec == 0:
+            if 'e' in text.lower():
+                return "0"
+            return text.lstrip('+-') or "0"
+        return value
+    return str(value)
+
+
+def is_infinite_degrees_of_freedom(value) -> bool:
+    """Return True if effective/input degrees of freedom should be treated as Infinite."""
+    if value is None:
+        return False
+    if isinstance(value, str):
+        text = value.strip().lower()
+        if text in {'inf', 'infinity', 'infinite', '∞'}:
+            return True
+        if not text:
+            return False
+    try:
+        numeric = float(value)
+    except (TypeError, ValueError):
+        return False
+    if math.isnan(numeric):
+        return False
+    return math.isinf(numeric) or numeric >= INFINITE_DOF_THRESHOLD
+
+
+def format_effective_degrees_of_freedom(value) -> str:
+    """Format effective degrees of freedom, displaying 'Infinite' for huge/infinite values."""
+    if is_infinite_degrees_of_freedom(value):
+        return "Infinite"
+    return format_number_str(float(value))
 
 def _to_decimal(value: float | Decimal) -> Decimal:
     """float/Decimal を Decimal に正規化"""
@@ -10,7 +81,7 @@ def _to_decimal(value: float | Decimal) -> Decimal:
 
 def _get_uncertainty_settings() -> tuple[int, str]:
     """有効数字設定と丸めモードを取得"""
-    config = ConfigLoader()
+    config = ConfigLoader.read_cached()
     if config.config.has_section('UncertaintyRounding'):
         section = config.config['UncertaintyRounding']
         digits = int(section.get('significant_digits', 2))
@@ -125,10 +196,17 @@ def format_contribution_rate(rate: float) -> str:
     return f"{rate:.2f} %"
 
 
-def format_coverage_factor(value) -> str:
-    """包含係数を小数点以下2桁で表記"""
+def format_coverage_factor(value, coverage_settings=None) -> str:
+    """包含係数を小数点以下2桁で表記（NITE指針でk=2のときは'2'）"""
     try:
-        return f"{_to_decimal(value).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)}"
+        decimal_value = _to_decimal(value)
+        if (
+            isinstance(coverage_settings, dict)
+            and coverage_settings.get('method') == 'legacy'
+            and decimal_value == Decimal('2')
+        ):
+            return "2"
+        return f"{decimal_value.quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)}"
     except Exception as e:
         log_error(f"包含係数の文字列変換エラー: {str(e)}", details=traceback.format_exc())
         return "0"
@@ -146,6 +224,7 @@ def format_central_value_with_uncertainty(value, expanded_uncertainty) -> str:
         quantize_exp = Decimal(f"1e{rounded_uncertainty.adjusted() - digits + 1}")
         decimals = max(-quantize_exp.as_tuple().exponent, 0)
         rounded_value = _to_decimal(value).quantize(quantize_exp, rounding=ROUND_HALF_UP)
+        rounded_value = normalize_zero_decimal(rounded_value)
         return f"{rounded_value:.{decimals}f}"
     except Exception as e:
         log_error(f"不確かさに合わせた中央値の文字列変換エラー: {str(e)}", details=traceback.format_exc())

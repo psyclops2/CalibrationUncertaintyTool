@@ -5,7 +5,7 @@ from .app_logger import log_error
 
 def get_uncertainty_rounding_settings():
     """不確かさの丸め設定を取得"""
-    config = ConfigLoader()
+    config = ConfigLoader.read_cached()
     return {
         'significant_digits': int(config.config.get('UncertaintyRounding', 'significant_digits', fallback='2')),
         'rounding_mode': config.config.get('UncertaintyRounding', 'rounding_mode', fallback='5_percent')

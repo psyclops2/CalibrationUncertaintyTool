@@ -1,22 +1,67 @@
 import configparser
+from contextlib import contextmanager
+from contextvars import ContextVar
+from functools import lru_cache
 import os
 import re
 
 from .app_logger import log_error, log_warning
 
+_DEFAULT_CONFIG_PATH = os.path.join(
+    os.path.dirname(os.path.dirname(os.path.dirname(__file__))), 'config.ini'
+)
+
+
+_calculation_config = ContextVar('calculation_config', default=None)
+
+
+@contextmanager
+def use_calculation_config():
+    """Reuse the default settings within one synchronous calculation."""
+    if _calculation_config.get() is not None:
+        yield
+        return
+    token = _calculation_config.set({})
+    try:
+        yield
+    finally:
+        _calculation_config.reset(token)
+
+
 class ConfigLoader:
-    def __init__(self, config_path: str = None):
+    def is_cmc_enabled(self) -> bool:
+        return self.config.getboolean('Calculation', 'apply_cmc', fallback=True)
+
+    @staticmethod
+    def read_cached():
+        """Return the current default configuration for read-only calculations."""
+        scoped = _calculation_config.get()
+        path = _DEFAULT_CONFIG_PATH
+        if scoped is not None and path in scoped:
+            return scoped[path]
+        with open(path, 'r', encoding='utf-8') as stream:
+            contents = stream.read()
+        # File timestamps may stay the same across edits of equal size.
+        config = _load_config_contents(path, contents)
+        if scoped is not None:
+            scoped[path] = config
+        return config
+
+    def __init__(self, config_path: str = None, *, _contents=None):
         # Support inline comments like: key = value  # comment
         # This avoids accidentally treating commented values as literals.
         self.config = configparser.ConfigParser(inline_comment_prefixes=("#", ";"))
         if config_path is None:
-            config_path = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(__file__))), 'config.ini')
+            config_path = _DEFAULT_CONFIG_PATH
         self.config_path = config_path  # 設定ファイルのパスを保存
 
 
         # UTF-8エンコーディングでファイルを読み込む
-        with open(config_path, 'r', encoding='utf-8') as f:
-            self.config.read_file(f)
+        if _contents is None:
+            with open(config_path, 'r', encoding='utf-8') as f:
+                self.config.read_file(f)
+        else:
+            self.config.read_string(_contents, source=os.fspath(config_path))
 
 
     def get_precision(self) -> int:
@@ -200,3 +245,8 @@ class ConfigLoader:
 
         with open(self.config_path, 'w', encoding='utf-8') as config_file:
             config_file.writelines(lines)
+
+
+@lru_cache(maxsize=2)
+def _load_config_contents(path, contents):
+    return ConfigLoader(path, _contents=contents)

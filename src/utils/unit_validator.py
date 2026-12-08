@@ -6,6 +6,7 @@ from typing import Dict, List, Optional, Tuple
 
 import sympy as sp
 from .model_expression import parse_expression, split_equations
+from .model_functions import ModelFunctionCall, check_model_function_units
 
 from src.utils.equation_normalizer import normalize_equation_text, normalize_variable_name
 from src.utils.unit_parser import Dimension, UnitParseError, format_dimension, parse_unit_expression
@@ -77,10 +78,10 @@ def validate_main_window_units(main_window) -> UnitValidationReport:
     if not equation_text and hasattr(main_window, "model_equation_tab"):
         equation_text = main_window.model_equation_tab.equation_input.toPlainText().strip()
 
-    return validate_unit_consistency(equation_text, variable_units)
+    return validate_unit_consistency(equation_text, variable_units, getattr(main_window, 'model_functions', None))
 
 
-def validate_unit_consistency(equation_text: str, variable_units: Dict[str, str]) -> UnitValidationReport:
+def validate_unit_consistency(equation_text: str, variable_units: Dict[str, str], model_functions=None) -> UnitValidationReport:
     variable_items: List[UnitValidationItem] = []
     resolved_dimensions: Dict[str, Optional[Dimension]] = {}
 
@@ -121,7 +122,7 @@ def validate_unit_consistency(equation_text: str, variable_units: Dict[str, str]
             )
             resolved_dimensions[name] = None
 
-    equation_items = _validate_equations(equation_text, resolved_dimensions)
+    equation_items = _validate_equations(equation_text, resolved_dimensions, variable_units, model_functions)
 
     ok_count = sum(1 for item in variable_items if item.status == STATUS_OK) + sum(
         1 for item in equation_items if item.status == STATUS_OK
@@ -142,7 +143,7 @@ def validate_unit_consistency(equation_text: str, variable_units: Dict[str, str]
     )
 
 
-def _validate_equations(equation_text: str, dimensions: Dict[str, Optional[Dimension]]) -> List[EquationValidationItem]:
+def _validate_equations(equation_text, dimensions, units, model_functions=None) -> List[EquationValidationItem]:
     normalized_text = normalize_equation_text(equation_text or "")
     equations = split_equations(normalized_text)
     if not equations:
@@ -201,7 +202,9 @@ def _validate_equations(equation_text: str, dimensions: Dict[str, Optional[Dimen
             continue
 
         try:
-            sympy_expr = parse_expression(rhs_expr, symbols)
+            sympy_expr = parse_expression(rhs_expr, symbols, model_functions)
+            if model_functions:
+                check_model_function_units(sympy_expr, units, units.get(lhs_name, ''))
             rhs_dimension = _evaluate_dimension(sympy_expr, dimensions)
         except Exception as error:
             items.append(
@@ -277,6 +280,12 @@ def _evaluate_dimension(expression, dimensions: Dict[str, Optional[Dimension]]) 
                 del powered[key]
         return powered
     if expression.is_Function:
+        if isinstance(expression, ModelFunctionCall):
+            expected = parse_unit_expression(expression.func.input_unit)
+            operand = expression.args[0]
+            if not operand.is_Number and not _is_same_dimension(_evaluate_dimension(operand, dimensions), expected):
+                raise DimensionEvaluationError(f'{expression.func.display_name}: argument unit must match {expression.func.input_unit}.')
+            return parse_unit_expression(expression.func.output_unit)
         func_name = expression.func.__name__
         if func_name in DIMENSIONLESS_FUNCTIONS:
             for arg in expression.args:

@@ -4,7 +4,7 @@
 
 2026-11-21。EA-4/02とGUMの試算から整理した機能を、既存GUIへ組み込むための設計。ユーザーの「GUIを複雑にしすぎず、作業者の入力の流れを考慮する」という指示を反映する。
 
-同日、実装順序1〜4の数学関数、回帰接続、包含確率、同時観測表・出力共分散を実装した。MCの明示実行・試行条件の保存も追加した。[操作方法](uncertainty-workflow-usage.md)と[GUMでの確認](../examples/gum/docs/workflow-results.md)を参照。単位接頭辞の補強などの後続課題、本文に記載した適用範囲外の機能は未実装。
+同日、実装順序1〜4の数学関数、回帰接続、包含確率、同時観測表・出力共分散を実装した。MCの明示実行・試行条件の保存も追加した。[操作方法](uncertainty-workflow-usage.md)と[GUMでの確認](../examples/docs/gum/workflow-results.md)を参照。単位接頭辞の補強などの後続課題、本文に記載した適用範囲外の機能は未実装。
 
 ## 作業の順序と画面の役割
 
@@ -135,8 +135,8 @@ UIの確認では、通常のPC画面で主要入力と評価結果が読み取�
 
 ## 設計の根拠
 
-- [GUMの試算と改良メモ](../examples/gum/docs/improvement-notes.md)
-- [EA-4/02の改良後の確認](../examples/ea402/docs/improvements.md)
+- [GUMの試算と改良メモ](../examples/docs/gum/improvement-notes.md)
+- [EA-4/02の改良後の確認](../examples/docs/ea402/improvements.md)
 - [入力値参照の既存設計](value-references-design.md)
 
 既存のモデル式、変数管理、回帰、不確かさ計算の画面構成をソースコードで確認したうえで、追加先と表示範囲を決めた。新しい画面の実装・操作確認は、各実装段階で行う。

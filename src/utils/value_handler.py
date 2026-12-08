@@ -1,4 +1,5 @@
 import traceback
+from contextlib import contextmanager
 
 from .app_logger import log_error
 from .variable_utils import get_distribution_translation_key, evaluate_type_a_value
@@ -9,10 +10,29 @@ class ValueHandler:
     def __init__(self, main_window, current_value_index=0):
         self.main_window = main_window
         self.current_value_index = current_value_index
+        self._reference_check_pending = None
+
+    @contextmanager
+    def read_calibration_point(self):
+        """Check references once during a synchronous read of the input values."""
+        if self._reference_check_pending is not None:
+            yield
+            return
+        self._reference_check_pending = True
+        try:
+            yield
+        finally:
+            self._reference_check_pending = None
+
+    def _references_may_have_changed(self):
+        if self._reference_check_pending is not None:
+            self._reference_check_pending = True
 
     def _get_current_value_data(self, var):
-        if hasattr(self.main_window, 'refresh_references'):
+        if self._reference_check_pending is not False and hasattr(self.main_window, 'refresh_references'):
             self.main_window.refresh_references()
+            if self._reference_check_pending is not None:
+                self._reference_check_pending = False
         error = getattr(self.main_window, 'reference_errors', {}).get((var,self.current_value_index))
         if error:
             raise ValueError(f"{var}: {error}")
@@ -33,12 +53,17 @@ class ValueHandler:
             return None, None
         if value_data.get('input_source'):
             from .input_sources import source_packet
+            # Resolving a linked regression can also initialize model IDs.
+            self._references_may_have_changed()
             packet = source_packet(self.main_window, var, self.current_value_index)
             value_data.update(central_value=str(packet['mean']), standard_uncertainty=str(packet['u']),
                               degrees_of_freedom=str(packet['df']))
         elif var_data.get('type') == 'A' and 'evaluation_mode' in value_data:
             try:
-                value_data.update(evaluate_type_a_value(value_data))
+                evaluated = evaluate_type_a_value(value_data)
+                if evaluated != value_data:
+                    self._references_may_have_changed()
+                value_data.update(evaluated)
             except (ValueError, DecimalException) as error:
                 raise ValueError(f'{var}: Type A評価を確認してください: {error}') from error
         return var_data, value_data
@@ -121,6 +146,7 @@ class ValueHandler:
                 if field == "distribution":
                     value = get_distribution_translation_key(value) or value
                 var_data["values"][self.current_value_index][field] = value
+                self._references_may_have_changed()
                 return True
 
             return False

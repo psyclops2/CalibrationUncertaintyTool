@@ -1,0 +1,110 @@
+@page {
+    size: A4;
+    margin: 17mm 17mm 18mm;
+    @bottom-center { content: counter(page) " / " counter(pages); font-size: 8pt; }
+}
+@page :first {
+    @top-left { content: none; }
+    @top-right { content: none; }
+}
+
+* { box-sizing: border-box; }
+body {
+    font-family: "Yu Gothic", "Meiryo", sans-serif;
+    color: #161d24;
+    font-size: 9.5pt;
+    line-height: 1.5;
+    margin: 0 auto;
+    max-width: 176mm;
+}
+h1 { font-size: 23pt; font-weight: 600; margin: 8mm 0 4mm; letter-spacing: .07em; }
+h2 { font-size: 17pt; margin: 0 0 4mm; }
+h3 { font-size: 12pt; margin: 0 0 2mm; }
+
+.cover-header, .issuer {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: 7mm;
+}
+.cover-header { align-items: start; padding-bottom: 3mm; border-bottom: .6pt solid #28323b; }
+.document-identity { text-align: right; }
+.issuer-name { font-size: 12pt; font-weight: 600; overflow-wrap: anywhere; }
+.document-id {
+    display: grid;
+    grid-template-columns: max-content minmax(0, 1fr);
+    align-items: baseline;
+    gap: .7mm 3mm;
+    text-align: left;
+    margin: 2mm 0 0;
+    font-size: 9pt;
+}
+.document-id dt, .field-label { color: #394651; }
+.document-id dd {
+    margin: 0;
+    min-height: 1.5em;
+    border-bottom: .45pt solid #a5afb8;
+    overflow-wrap: anywhere;
+    font-variant-numeric: tabular-nums;
+}
+.cover-company-logo:empty { display: none; }
+.cover-company-logo { margin-bottom: 1.5mm; }
+.accredited_symbol, .company_logo, .logo {
+    width: auto;
+    height: auto;
+    max-width: min(100%, 55mm);
+    max-height: 21mm;
+    vertical-align: top;
+}
+.company_logo, .cover-company-logo .logo { max-height: 13mm; }
+.signature { max-width: 45mm; max-height: 18mm; object-fit: contain; margin-top: 1mm; }
+
+.metadata { width: 100%; border-collapse: collapse; margin: 0 0 5mm; }
+.metadata th, .metadata td { padding: 1.1mm 1.5mm; vertical-align: top; overflow-wrap: anywhere; }
+.metadata th { font-weight: 500; text-align: left; width: 31%; color: #394651; }
+.metadata td { border-bottom: .45pt solid #a5afb8; }
+.metadata tr { break-inside: avoid; }
+.issuer { padding: 3mm 1.5mm; border-top: .6pt solid #28323b; }
+.issuer-details, .approval { overflow-wrap: anywhere; break-inside: avoid; }
+.approval { text-align: right; }
+.cover-notes { margin: 1mm 1.5mm 0; color: #394651; }
+.supporting { margin: 2mm 0; break-inside: avoid; }
+.supporting h2 { font-size: 8.5pt; margin: 0; }
+.supporting p { font-size: 8.5pt; margin: .3mm 0 0; overflow-wrap: anywhere; }
+
+.result-pages { margin-top: 8mm; }
+.result-section { margin: 0 0 6mm; }
+.result-heading { margin-bottom: 2mm; break-after: avoid; }
+.result-pages > h2 { break-after: avoid; }
+.method, .conditions { margin: 1mm 0; overflow-wrap: anywhere; }
+.method .field-label { margin-right: 3mm; }
+.conditions:empty, .notes:empty, .cover-notes:empty, .draft-notice:empty { display: none; }
+.results { width: 100%; border-collapse: collapse; margin: 0 0 2mm; font-variant-numeric: tabular-nums; }
+.results th, .results td { padding: 1.5mm; border: .6pt solid #66727d; vertical-align: top; overflow-wrap: anywhere; }
+.results th { background: #f2f4f5; font-weight: 500; }
+.results td.numeric { text-align: right; white-space: nowrap; }
+.results thead { display: table-header-group; }
+.results tr { break-inside: avoid; }
+.math-symbol { font-style: italic; font-weight: normal; }
+.coverage, .notes { margin: 1.5mm 0; font-size: 8.5pt; color: #394651; }
+.end { text-align: center; margin-top: 5mm; font-size: 9pt; }
+.draft-notice {
+    position: fixed;
+    z-index: 1;
+    top: 45%;
+    left: 20%;
+    font-size: 50pt;
+    opacity: .15;
+    transform: rotate(-30deg);
+    pointer-events: none;
+}
+
+@media screen {
+    html { background: #edf0f3; }
+    body { background: white; padding: 14mm; box-shadow: 0 0 8px #ccd3da; margin: 8mm auto; max-width: 210mm; }
+    .separate-results { border-top: .6pt solid #28323b; padding-top: 5mm; }
+}
+@media print {
+    .separate-results { break-before: page; margin-top: 0; }
+    a { color: inherit; text-decoration: none; }
+}
+

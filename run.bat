@@ -1,21 +1,26 @@
 @echo off
+setlocal EnableExtensions
 cd /d "%~dp0"
-REM Activate virtual environment
-call venv\Scripts\activate
 
-REM Generate and build translation files
-echo Generating translation files...
-pushd src
-python -m i18n.generate_translations
+set "VENV_PYTHON=%CD%\venv\Scripts\python.exe"
+set "VENV_PYTHONW=%CD%\venv\Scripts\pythonw.exe"
 
-REM Compile TS to QM
-echo Compiling translation files...
-pyside6-lrelease i18n/ja.ts
-pyside6-lrelease i18n/en.ts
-popd
+if not exist "%VENV_PYTHON%" (
+    echo [ERROR] Virtual environment not found. Please run setup.bat first.
+    pause
+    exit /b 1
+)
 
-REM Run the application
+echo Generating and compiling translation files...
+"%VENV_PYTHON%" -m src.i18n.generate_translations
+if errorlevel 1 (
+    echo [WARN] Failed to update translation files. Continuing with existing translations...
+)
+
 echo Starting the application...
-REM Use pythonw to avoid keeping a console window open, and start it detached so this .bat can exit.
-start "" "venv\Scripts\pythonw.exe" -m src
+if exist "%VENV_PYTHONW%" (
+    start "" "%VENV_PYTHONW%" -m src
+) else (
+    start "" "%VENV_PYTHON%" -m src
+)
 exit /b 0

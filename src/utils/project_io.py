@@ -89,6 +89,10 @@ def read_project(path):
 def write_project(path, data):
     """Persist JSON or ZIP atomically; standalone JSON embeds any images."""
     validate_project(data)
+    if data.get('certificate'):
+        from .certificate import normalize_certificate
+        data = copy.deepcopy(data)
+        data['certificate'] = normalize_certificate(data['certificate'])
     if Path(path).suffix.lower() == '.json':
         encoded = json.dumps(data, indent=4, ensure_ascii=False, allow_nan=False,
             default=lambda v: str(v) if isinstance(v, Decimal) else _unsupported(v))
@@ -155,6 +159,9 @@ def validate_project(data):
     if not isinstance(data, dict):
         raise ValueError("Project must be a JSON object")
     validate_assets(data.get('image_assets', {}))
+    if 'certificate' in data and data['certificate'] != {}:
+        from .certificate import validate_certificate
+        validate_certificate(data['certificate'])
     if data.get('model_notation', 'legacy') not in ('legacy', 'workbench'):
         raise ValueError('Unknown model notation')
     if data.get('kind')=='monte_carlo_trial':
@@ -165,6 +172,11 @@ def validate_project(data):
             raise ValueError(f"{key}: expected a list of nonempty names")
         if key in data and len(data[key]) != len(set(data[key])):
             raise ValueError(f"{key}: duplicate names")
+    if 'model_functions' in data:
+        from .model_functions import compile_model_functions
+        functions = compile_model_functions(data['model_functions'])
+        if set(functions).intersection(data.get('variables', [])):
+            raise ValueError('量名と関数名には異なる名前を指定してください。')
     for key in ("document_info", "variable_values", "correlation_coefficients", "regressions"):
         if key in data and not isinstance(data[key], dict):
             raise ValueError(f"{key}: expected an object")
@@ -180,13 +192,17 @@ def validate_project(data):
             raise ValueError(f"variable_values.{name}: expected an object")
         if info.get("type", "A") not in ("A", "B", "fixed", "result"):
             raise ValueError(f"variable_values.{name}.type: unknown type")
+        if 'coverage' in info:
+            from .coverage import validate_coverage
+            if info.get('type') != 'result': raise ValueError(f'{name}: coverage policy requires an output')
+            validate_coverage(info['coverage'])
         values = info.get("values", [])
         if not isinstance(values, list) or any(not isinstance(v, dict) for v in values):
             raise ValueError(f"variable_values.{name}.values: expected objects")
         for value in values:
             if 'coverage' in value:
                 from .coverage import validate_coverage
-                validate_coverage(value['coverage'])
+                raise ValueError(f'{name}: coverage belongs to the output, not a calibration point')
             if 'evaluation_mode' in value:
                 from .variable_utils import TYPE_A_MODES
                 if value['evaluation_mode'] not in TYPE_A_MODES:
@@ -232,6 +248,7 @@ def validate_project(data):
     if "value_references" in data:
         from .value_references import validate_references
         validate_references(data["value_references"], len(data.get("value_names", [""])))
+    validate_external_data(data)
     tables = data.get('measurement_tables', {})
     if not isinstance(tables,dict) or any(not isinstance(table,dict) or not isinstance(table.get('columns'),list)
             or not isinstance(table.get('rows'),list) for table in tables.values()):
@@ -245,3 +262,92 @@ def validate_project(data):
                 raise ValueError('measurement_tables: invalid column definition')
         if any(not isinstance(row,dict) or type(row.get('excluded',False)) is not bool for row in table['rows']):
             raise ValueError('measurement_tables: invalid observation row or exclusion flag')
+
+
+def validate_external_data(data):
+    sources = data.get('external_sources', {})
+    attributes = data.get('point_attributes', {})
+    bindings = data.get('external_bindings', {})
+    for key, section in (('external_sources', sources), ('point_attributes', attributes),
+                         ('external_bindings', bindings)):
+        if not isinstance(section, dict):
+            raise ValueError(f'{key}: expected an object')
+
+    def text(value):
+        return isinstance(value, str) and bool(value.strip())
+
+    for key, source in sources.items():
+        if (not text(key) or not isinstance(source, dict)
+                or not all(text(source.get(field)) for field in ('name', 'path'))
+                or source.get('format') not in ('csv', 'json_table', 'json_certificate')
+                or ('encoding' in source and not text(source['encoding']))
+                or ('image_dir' in source and (source['format'] != 'json_certificate'
+                                               or not text(source['image_dir'])))):
+            raise ValueError(f'external_sources.{key}: invalid source')
+    certificate_source = data.get('certificate', {}).get('source_id')
+    if certificate_source and sources.get(certificate_source, {}).get('format') != 'json_certificate':
+        raise ValueError('certificate.source_id: expected a registered certificate JSON source')
+    points = (data.get('value_references') or {}).get('points', [])
+    for point, fields in attributes.items():
+        if point not in points or not isinstance(fields, dict) or any(
+                not text(key) or not isinstance(value, str) for key, value in fields.items()):
+            raise ValueError(f'point_attributes.{point}: expected a known point and string attributes')
+    if bindings and not points:
+        raise ValueError('external_bindings: calibration point reference IDs are required')
+    variables = data.get('variable_values', {})
+    for name, binding in bindings.items():
+        label = f'external_bindings.{name}'
+        if (name not in variables or name in data.get('result_variables', [])
+                or variables[name].get('type') == 'result' or not isinstance(binding, dict)):
+            raise ValueError(f'{label}: expected an input variable binding')
+        source = binding.get('source_id')
+        if not text(source) or source not in sources:
+            raise ValueError(f'{label}: unknown source')
+        if sources[source]['format'] == 'json_certificate':
+            raise ValueError(f'{label}: certificate JSON cannot be assigned to an input variable')
+        mode = binding.get('mode')
+        if mode not in ('series', 'mean', 'single', 'bound_min', 'ols_intercept', 'ols_slope'):
+            raise ValueError(f'{label}: unknown mode')
+        target = binding.get('target_field', 'measurements' if mode == 'series' else 'central_value')
+        allowed = ('half_width', 'central_value') if mode in ('single', 'bound_min') else (
+            ('measurements',) if mode == 'series' else ('central_value',))
+        if target not in allowed or (target == 'measurements' and variables[name].get('type', 'A') != 'A'
+                                     or target == 'half_width' and variables[name].get('type') != 'B'):
+            raise ValueError(f'{label}: incompatible target field')
+        if mode in ('mean', 'ols_intercept', 'ols_slope') and variables[name].get('type') != 'fixed':
+            raise ValueError(f'{label}: {mode} requires a fixed input')
+        if binding.get('on_missing', 'skip_point') not in ('skip_point', 'clear_value', 'error'):
+            raise ValueError(f'{label}: unknown on_missing policy')
+        point_match = binding.get('point_match', {})
+        if not isinstance(point_match, dict) or any(not text(key) or not isinstance(value, str)
+                                                     for key, value in point_match.items()):
+            raise ValueError(f'{label}: invalid point_match')
+        aliases = binding.get('value_columns', [])
+        if not isinstance(aliases, list) or any(not text(column) for column in aliases):
+            raise ValueError(f'{label}: invalid value_columns')
+        if 'value_column' in binding and not text(binding['value_column']):
+            raise ValueError(f'{label}: invalid value_column')
+        if 'point_id_column' in binding and not text(binding['point_id_column']):
+            raise ValueError(f'{label}: invalid point_id_column')
+        if mode in ('ols_intercept', 'ols_slope'):
+            fields = ('x_column', 'y_column')
+        else:
+            fields = ('compare_column', 'point_attr') if mode == 'bound_min' else ()
+            if not binding.get('value_column') and not aliases:
+                raise ValueError(f'{label}: expected a value column')
+        if any(not text(binding.get(field)) for field in fields):
+            raise ValueError(f'{label}: missing or invalid {", ".join(fields)}')
+        if mode == 'bound_min' and binding.get('direction') not in ('upper', 'lower', 'by_sign'):
+            raise ValueError(f'{label}: invalid bound direction')
+        if 'df_column' in binding and (mode not in ('single', 'bound_min') or not text(binding['df_column'])):
+            raise ValueError(f'{label}: invalid df_column')
+        filters = binding.get('filters', [])
+        if not isinstance(filters, list):
+            raise ValueError(f'{label}: filters must be a list')
+        for rule in filters:
+            if (not isinstance(rule, dict) or not text(rule.get('column'))
+                    or rule.get('op') not in ('==', '!=', '>', '>=', '<', '<=')
+                    or ('value' in rule) == ('point_attr' in rule)
+                    or ('value' in rule and not isinstance(rule['value'], str))
+                    or ('point_attr' in rule and not text(rule['point_attr']))):
+                raise ValueError(f'{label}: invalid filter')
