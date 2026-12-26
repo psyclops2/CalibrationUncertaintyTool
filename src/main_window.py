@@ -605,8 +605,8 @@ class MainWindow(QMainWindow):
         self.refresh_references()
         data = self.get_save_data()
         prune_unreferenced_image_assets(data)
-        old_dir = Path(self.current_file_path).resolve().parent if self.current_file_path else Path.cwd()
-        new_dir = Path(file_path).resolve().parent
+        old_dir = Path(os.path.abspath(os.fspath(self.current_file_path))).parent if self.current_file_path else Path.cwd()
+        new_dir = Path(os.path.abspath(os.fspath(file_path))).parent
         if old_dir != new_dir:
             cmc = data.get('certificate', {}).get('cmc')
             if cmc:

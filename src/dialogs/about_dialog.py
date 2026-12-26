@@ -24,8 +24,11 @@ class AboutDialog(QDialog):
     def _make_transparent_text_browser(self, html: str) -> QTextBrowser:
         browser = QTextBrowser()
         browser.setOpenExternalLinks(True)
-        browser.setHtml(html)
-        browser.setStyleSheet("background: transparent; border: none;")
+        browser.setHtml(
+            "<style>body { color: #1f2933; } a { color: #0b57d0; }</style>"
+            + html
+        )
+        browser.setStyleSheet("background: transparent; color: #1f2933; border: none;")
         browser.viewport().setAutoFillBackground(False)
         browser.setFrameStyle(0)
         return browser
@@ -46,11 +49,12 @@ class AboutDialog(QDialog):
         layout = QVBoxLayout()
 
         app_info = QLabel("CAlibration uncertainty Tool")
-        app_info.setStyleSheet("font-size: 16px; font-weight: bold;")
+        app_info.setStyleSheet("font-size: 16px; font-weight: bold; color: #1f2933;")
         layout.addWidget(app_info)
 
         version = "1.00.01"
         version_label = QLabel(tr_ui('バージョン：')+version)
+        version_label.setStyleSheet("color: #1f2933;")
         layout.addWidget(version_label)
 
         license_text = self._make_transparent_text_browser(

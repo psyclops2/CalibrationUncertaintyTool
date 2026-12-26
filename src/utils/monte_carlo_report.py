@@ -102,7 +102,7 @@ def comparison_document(record, plot_base64=''):
         content += '<h3>' + escape(tr_ui('MCの出力分布')) + '</h3>'
         content += '<img width="800" alt="' + escape(tr_ui('MCの出力分布')) + '" src="data:image/png;base64,' + escape(plot_base64) + '">'
     return ('<!DOCTYPE html><html><head><meta charset="utf-8"><title>' + escape(title) + '</title>'
-            '<style>body{font-family:Arial,"Yu Gothic",sans-serif;color:#222;line-height:1.65;'
+            '<style>body{font-family:Arial,"Yu Gothic",sans-serif;background-color:#fff;color:#222;line-height:1.65;'
             'max-width:850px;margin:40px auto;padding:0 24px}h3{margin:24px 0 12px}'
             'table{width:100%;border-collapse:collapse;margin:18px 0;border:none}'
             'th,td{padding:8px 12px;border:0;border-bottom:1px solid #ddd}'

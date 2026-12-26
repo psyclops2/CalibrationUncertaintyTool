@@ -1,10 +1,13 @@
 """Project validation and atomic JSON / ZIP persistence."""
 import base64
 import copy
+import errno
 import hashlib
 import json
 import os
+import shutil
 import tempfile
+import time
 import math
 import re
 import zipfile
@@ -14,6 +17,60 @@ from decimal import Decimal
 
 MAX_PROJECT_BYTES = 256 * 1024 * 1024
 _IMAGE_TYPES = {'image/png': 'png', 'image/jpeg': 'jpg'}
+_FSYNC_IGNORABLE_ERRNOS = {
+    errno.EINVAL,
+    errno.EBADF,
+    errno.EACCES,
+    errno.EPERM,
+    getattr(errno, 'ENOTSUP', -1),
+    getattr(errno, 'EOPNOTSUPP', -1),
+}
+_FSYNC_IGNORABLE_WINERRORS = {1, 5, 50, 87}
+_REPLACE_RETRY_WINERRORS = {5, 32, 33}
+
+
+def _safe_fsync(stream):
+    """Best-effort fsync that tolerates network filesystems without fsync support."""
+    try:
+        os.fsync(stream.fileno())
+    except OSError as error:
+        if error.errno in _FSYNC_IGNORABLE_ERRNOS or getattr(error, 'winerror', None) in _FSYNC_IGNORABLE_WINERRORS:
+            return
+        raise
+
+
+def _is_retryable_replace_error(error):
+    return isinstance(error, PermissionError) or getattr(error, 'winerror', None) in _REPLACE_RETRY_WINERRORS
+
+
+def _replace_with_fallback(temporary, target_path):
+    """Atomically replace target_path, retrying transient SMB locks and falling back if needed."""
+    delays = (0.05, 0.1, 0.2, 0.4)
+    last_error = None
+    for attempt in range(len(delays) + 1):
+        try:
+            os.replace(temporary, target_path)
+            return
+        except OSError as error:
+            if not _is_retryable_replace_error(error):
+                raise
+            last_error = error
+            if attempt < len(delays):
+                time.sleep(delays[attempt])
+    try:
+        shutil.copyfile(temporary, target_path)
+    except OSError:
+        raise last_error
+
+
+def _safe_unlink(path):
+    if not path:
+        return
+    try:
+        if os.path.exists(path):
+            os.unlink(path)
+    except OSError:
+        pass
 
 
 def validate_assets(assets):
@@ -104,27 +161,44 @@ def write_project(path, data):
     images = validate_assets(payload.get('image_assets', {}))
     for asset in payload.get('image_assets', {}).values():
         asset.pop('data')
+    manifest_bytes = json.dumps({
+        'format': 'CalibrationUncertaintyTool', 'version': 1}).encode('utf-8')
+    project_bytes = json.dumps(
+        payload, ensure_ascii=False, indent=2, allow_nan=False,
+        default=lambda v: str(v) if isinstance(v, Decimal) else _unsupported(v),
+    ).encode('utf-8')
+    if len(manifest_bytes) + len(project_bytes) + sum(len(raw) for raw in images.values()) > MAX_PROJECT_BYTES:
+        raise ValueError('Project exceeds size limit')
+    target_path = Path(os.path.abspath(os.fspath(path)))
+    directory = target_path.parent
     temporary = None
+    use_copy_fallback = False
     try:
-        with tempfile.NamedTemporaryFile(dir=Path(path).resolve().parent,
-                                         prefix='.project-', suffix='.tmp', delete=False) as stream:
+        try:
+            stream = tempfile.NamedTemporaryFile(
+                dir=directory, prefix='project-', suffix='.tmp', delete=False,
+            )
+        except PermissionError:
+            stream = tempfile.NamedTemporaryFile(
+                prefix='project-', suffix='.tmp', delete=False,
+            )
+            use_copy_fallback = True
+        with stream:
             temporary = stream.name
             with zipfile.ZipFile(stream, 'w', compression=zipfile.ZIP_DEFLATED) as archive:
-                archive.writestr('manifest.json', json.dumps({
-                    'format': 'CalibrationUncertaintyTool', 'version': 1}))
-                archive.writestr('project.json', json.dumps(payload, ensure_ascii=False,
-                    indent=2, allow_nan=False, default=lambda v: str(v) if isinstance(v, Decimal) else _unsupported(v)))
+                archive.writestr('manifest.json', manifest_bytes)
+                archive.writestr('project.json', project_bytes)
                 for ident, raw in images.items():
                     extension = _IMAGE_TYPES[payload['image_assets'][ident]['media_type']]
                     archive.writestr(f'images/{ident}.{extension}', raw)
             stream.flush()
-            os.fsync(stream.fileno())
-        if sum(e.file_size for e in _archive_entries(temporary)) > MAX_PROJECT_BYTES:
-            raise ValueError('Project exceeds size limit')
-        os.replace(temporary, path)
+            _safe_fsync(stream)
+        if use_copy_fallback:
+            shutil.copyfile(temporary, target_path)
+        else:
+            _replace_with_fallback(temporary, target_path)
     finally:
-        if temporary and os.path.exists(temporary):
-            os.unlink(temporary)
+        _safe_unlink(temporary)
 
 
 def _archive_entries(path):
@@ -136,19 +210,33 @@ def atomic_write_json(path, data):
     text = json.dumps(data, indent=4, ensure_ascii=False,
                       default=lambda value: str(value) if isinstance(value, Decimal) else _unsupported(value),
                       allow_nan=False)
-    directory = os.path.dirname(os.path.abspath(path))
+    target_path = os.path.abspath(os.fspath(path))
+    directory = os.path.dirname(target_path)
     temporary = None
+    use_copy_fallback = False
     try:
-        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=directory,
-                                         prefix=".project-", suffix=".tmp", delete=False) as stream:
+        try:
+            stream = tempfile.NamedTemporaryFile(
+                mode="w", encoding="utf-8", dir=directory,
+                prefix="project-", suffix=".tmp", delete=False,
+            )
+        except PermissionError:
+            stream = tempfile.NamedTemporaryFile(
+                mode="w", encoding="utf-8",
+                prefix="project-", suffix=".tmp", delete=False,
+            )
+            use_copy_fallback = True
+        with stream:
             temporary = stream.name
             stream.write(text)
             stream.flush()
-            os.fsync(stream.fileno())
-        os.replace(temporary, path)
+            _safe_fsync(stream)
+        if use_copy_fallback:
+            shutil.copyfile(temporary, target_path)
+        else:
+            _replace_with_fallback(temporary, target_path)
     finally:
-        if temporary and os.path.exists(temporary):
-            os.unlink(temporary)
+        _safe_unlink(temporary)
 
 
 def _unsupported(value):

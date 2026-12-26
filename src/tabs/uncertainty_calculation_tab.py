@@ -284,22 +284,25 @@ class UncertaintyCalculationTab(BaseTab):
         self.calibration_table.setStyleSheet("""
             QTableWidget {
                 border: none;
-                background: white;
+                background-color: palette(base);
+                color: palette(text);
                 gridline-color: transparent;
             }
             QTableWidget::viewport {
-                border-top: 1.5px solid #222;
-                border-bottom: 1.5px solid #222;
-                background: white;
+                border-top: 1.5px solid palette(text);
+                border-bottom: 1.5px solid palette(text);
+                background-color: palette(base);
             }
             QHeaderView::section {
                 border: none;
-                border-bottom: 1px solid #666;
-                background: white;
+                border-bottom: 1px solid palette(mid);
+                background-color: palette(base);
+                color: palette(text);
                 padding: 4px 6px;
             }
             QTableWidget::item {
                 border: none;
+                color: palette(text);
                 padding: 4px 6px;
             }
         """)
@@ -773,7 +776,7 @@ class UncertaintyCalculationTab(BaseTab):
                     self._set_display_only_item(i, 6, "--", result_unit)
                     contributions.append(0)
                     continue
-                self.calibration_table.setItem(i, 5, QTableWidgetItem(format_number_str(sensitivity_float)))
+                self.calibration_table.setItem(i, 5, QTableWidgetItem(format_standard_uncertainty(sensitivity_float)))
                 
                 # 寄与不確かさ
                 try:

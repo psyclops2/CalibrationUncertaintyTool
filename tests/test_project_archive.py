@@ -132,3 +132,62 @@ def test_save_as_defaults_to_cutp(window, tmp_path, monkeypatch):
     assert window.save_file_as()
     assert window.current_file_path == str(path) + '.cutp'
     assert read_project(window.current_file_path) == window.get_save_data()
+
+
+def test_write_project_tolerates_network_fsync_and_replace_permission_error(tmp_path, monkeypatch):
+    import errno
+    path = tmp_path / 'network_model.cutp'
+    write_project(path, {'last_equation': 'old'})
+
+    def fail_fsync(_fd):
+        raise OSError(errno.EINVAL, 'Invalid argument')
+
+    def fail_replace(_src, _dst):
+        raise PermissionError('SMB rename denied')
+
+    monkeypatch.setattr('src.utils.project_io.os.fsync', fail_fsync)
+    monkeypatch.setattr('src.utils.project_io.os.replace', fail_replace)
+    monkeypatch.setattr('src.utils.project_io.time.sleep', lambda _s: None)
+
+    write_project(path, {'last_equation': 'updated'})
+    assert read_project(path)['last_equation'] == 'updated'
+    assert list(tmp_path.iterdir()) == [path]
+
+
+def test_write_project_retries_transient_replace_lock(tmp_path, monkeypatch):
+    import os
+    path = tmp_path / 'retry_model.cutp'
+    real_replace = os.replace
+    attempts = {'count': 0}
+
+    def flaky_replace(src, dst):
+        attempts['count'] += 1
+        if attempts['count'] < 3:
+            raise PermissionError('transient lock')
+        return real_replace(src, dst)
+
+    monkeypatch.setattr('src.utils.project_io.os.replace', flaky_replace)
+    monkeypatch.setattr('src.utils.project_io.time.sleep', lambda _s: None)
+
+    write_project(path, {'last_equation': 'retried'})
+    assert attempts['count'] == 3
+    assert read_project(path)['last_equation'] == 'retried'
+
+
+def test_night_mode_styles_avoid_unpaired_light_backgrounds(window):
+    calc_qss = window.uncertainty_calculation_tab.calibration_table.styleSheet()
+    assert 'background: white' not in calc_qss
+    assert 'palette(base)' in calc_qss
+    assert 'palette(text)' in calc_qss
+
+    corr_qss = window.correlation_tab.matrix_table.styleSheet()
+    assert '#eeeeee' not in corr_qss
+    assert 'palette(button-text)' in corr_qss
+
+    from src.dialogs.about_dialog import AboutDialog
+    dialog = AboutDialog(window)
+    try:
+        labels = [child.styleSheet() for child in dialog.findChildren(type(window.uncertainty_calculation_tab.warning_label))]
+        assert any('color: #1f2933' in qss for qss in labels)
+    finally:
+        dialog.close()

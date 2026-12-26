@@ -117,7 +117,7 @@ def test_report_default_template_renders_sections_in_default_order(qapp):
     details_pos = html.index(tab.tr(REPORT_VARIABLE_DETAILS))
     rev_pos = html.index(tab.tr(REPORT_REVISION_HISTORY))
 
-    assert doc_pos < eq_pos < var_pos < pt_pos < result_pos < budget_pos < details_pos < rev_pos
+    assert doc_pos < eq_pos < var_pos < pt_pos < budget_pos < result_pos < details_pos < rev_pos
 
 
 def test_report_custom_templates_can_reorder_and_omit_sections(qapp, tmp_path, monkeypatch):

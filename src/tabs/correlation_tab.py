@@ -35,7 +35,8 @@ class CorrelationTab(BaseTab):
         self.matrix_table.horizontalHeader().setMinimumSectionSize(72)
         self.matrix_table.verticalHeader().setDefaultSectionSize(28)
         self.matrix_table.setStyleSheet(
-            "QHeaderView::section { background-color: #eeeeee; }"
+            "QHeaderView::section { background-color: palette(button); color: palette(button-text); }\n"
+            "QTableWidget QLineEdit { background-color: #ffffff; color: #000000; }"
         )
         self.matrix_table.itemChanged.connect(self._on_item_changed)
         group_layout.addWidget(self.matrix_table)

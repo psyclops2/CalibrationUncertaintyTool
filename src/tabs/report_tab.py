@@ -1,7 +1,9 @@
 import csv
+import datetime
 import io
 import os
 import traceback
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 import sympy as sp
 import numpy as np
@@ -32,7 +34,7 @@ from src.widgets.print_preview import PrintPreview
 class ReportTab(BaseTab):
     UNIT_PLACEHOLDER = '-'
     _FALLBACK_REPORT_CSS = textwrap.dedent("""\
-        body { font-family: sans-serif; margin: 20px; }
+        body { font-family: sans-serif; margin: 20px; background-color: #ffffff; color: #222222; }
         .container { max-width: 800px; margin: auto; }
         .title { font-size: 20px; font-weight: bold; margin-top: 28px; margin-bottom: 12px; border-bottom: 1.5px solid #999; padding-bottom: 5px; }
         .subtitle { font-size: 16px; font-weight: bold; margin-top: 16px; margin-bottom: 8px; color: #333; }
@@ -48,13 +50,26 @@ class ReportTab(BaseTab):
         .three-line .tl-first th, .three-line .tl-first td { border-top: 1.5px solid #222 !important; }
         .three-line .tl-header th, .three-line .tl-header td { border-bottom: 1px solid #666 !important; }
         .three-line .tl-last th, .three-line .tl-last td { border-bottom: 1.5px solid #222 !important; }
-        .budget-table th:nth-child(2), .budget-table td:nth-child(2), .budget-table th:nth-child(3), .budget-table td:nth-child(3), .budget-table th:nth-child(4), .budget-table td:nth-child(4), .budget-table th:nth-child(6), .budget-table td:nth-child(6), .budget-table th:nth-child(7), .budget-table td:nth-child(7), .budget-table th:nth-child(8), .budget-table td:nth-child(8) { text-align: right; }
+        .budget-table th:nth-child(3), .budget-table td:nth-child(3), .budget-table th:nth-child(4), .budget-table td:nth-child(4), .budget-table th:nth-child(5), .budget-table td:nth-child(5), .budget-table th:nth-child(7), .budget-table td:nth-child(7), .budget-table th:nth-child(8), .budget-table td:nth-child(8), .budget-table th:nth-child(9), .budget-table td:nth-child(9) { text-align: right; }
+        .budget-summary-row td { font-weight: bold; border-top: 1px solid #666 !important; }
+        .summary-table th:nth-child(n+2), .summary-table td:nth-child(n+2) { text-align: right; }
+        .equation-cell { overflow-wrap: anywhere; word-break: break-word; }
+        .not-calculated { color: #666; font-style: italic; margin: 6px 0 16px; }
+        .document-end { text-align: center; margin-top: 28px; font-weight: bold; }
+        .document-footer { margin-top: 16px; padding-top: 8px; border-top: 1px solid #ccc; font-size: 11px; color: #555; }
         .measurements-table th, .measurements-table td, .matrix-table td { text-align: right; }
         .equation { font-family: 'Times New Roman', serif; font-size: 16px; padding: 10px; border: 1px solid #ccc; margin-bottom: 20px; }
         .doc-table th { width: 180px; }
         .description-body { border: 1px solid #ddd; background: #fafafa; padding: 8px 10px; margin-bottom: 8px; }
         .revision-table { width: 100%; border-collapse: collapse; margin-top: 10px; }
         .revision-table th, .revision-table td { border: none; padding: 8px; text-align: left; }
+        @page {
+            @bottom-right {
+                content: "Page " counter(page) " / " counter(pages);
+                font-size: 9pt;
+                color: #555;
+            }
+        }
         @media print {
             table, .variable-detail { break-inside: avoid; page-break-inside: avoid; }
             .title, h4 { break-after: avoid; page-break-after: avoid; }
@@ -75,8 +90,10 @@ class ReportTab(BaseTab):
         $model_equation
         $correlation_matrix
         $variable_list
+        $calibration_summary
         $calibration_points
         $revision_history
+        $document_footer
         </div>
         </body>
         </html>
@@ -84,8 +101,8 @@ class ReportTab(BaseTab):
     _FALLBACK_POINT_TEMPLATE = textwrap.dedent("""\
         <div class="calibration-point">
         $point_title
-        $calculation_result
         $uncertainty_budget
+        $calculation_result
         $output_covariance
         $variable_details
         </div>
@@ -749,6 +766,7 @@ class ReportTab(BaseTab):
 
             point_template = self._load_report_template("point", self._FALLBACK_POINT_TEMPLATE)
             point_blocks = []
+            summary_rows = []
 
             for idx, point_name in enumerate(point_names):
                 self.value_handler.current_value_index = idx
@@ -786,7 +804,7 @@ class ReportTab(BaseTab):
                         central_with_unit = f"{html_lib.escape(central_value)} {html_lib.escape(unit)}"
 
                         if uncertainty_type == 'A':
-                            standard_uncertainty = self._to_display_text(format_zero_safe_str(value_item.get('standard_uncertainty', '-')))
+                            standard_uncertainty = self._to_display_text(self._format_detail_number(value_item.get('standard_uncertainty', '-')))
                             degrees_of_freedom = self._to_display_text(value_item.get('degrees_of_freedom', '-'))
                             desc_html = self._format_description_block(value_item.get('description', ''), omit_empty=True)
                             if desc_html:
@@ -857,11 +875,14 @@ class ReportTab(BaseTab):
                     for i in range(calc_tab.calibration_table.rowCount()):
                         variable_name = calc_tab.calibration_table.item(i, 0).text() if calc_tab.calibration_table.item(i, 0) else '-'
                         unit = self._get_unit(variable_name)
+                        var_type_raw = self.parent.variable_values.get(variable_name, {}).get('type', '') if variable_name else ''
+                        var_type_display = self.get_uncertainty_type_display(var_type_raw, variable_name) or '-'
                         dist_raw = self.value_handler.get_distribution(variable_name) if variable_name else ''
                         dist_key = get_distribution_translation_key(dist_raw)
                         dist_display = (self.tr(dist_key) if dist_key else self._to_display_text(dist_raw, '-')) or '-'
                         budget.append({
                             'variable': variable_name,
+                            'type': var_type_display,
                             'central_value': self._format_with_unit(
                                 calc_tab.calibration_table.item(i, 1).text() if calc_tab.calibration_table.item(i, 1) else '-',
                                 unit,
@@ -876,9 +897,24 @@ class ReportTab(BaseTab):
                             'contribution': calc_tab.calibration_table.item(i, 6).text() if calc_tab.calibration_table.item(i, 6) else '-',
                             'contribution_rate': calc_tab.calibration_table.item(i, 7).text() if calc_tab.calibration_table.item(i, 7) else '-'
                         })
+                    central_label_text = calc_tab.central_value_label.text()
+                    combined_label_text = calc_tab.standard_uncertainty_label.text()
+                    eff_dof_label_text = calc_tab.effective_degrees_of_freedom_label.text()
+                    coverage_label_text = calc_tab.coverage_factor_label.text()
+                    expanded_label_text = calc_tab.expanded_uncertainty_label.text()
+
+                    summary_rows.append([
+                        self._build_cell_html(point_name),
+                        self._build_cell_html(central_label_text),
+                        self._build_cell_html(combined_label_text),
+                        self._build_cell_html(coverage_label_text),
+                        self._build_cell_html(expanded_label_text),
+                    ])
+
                     if budget:
                         budget_rows = [[
                             self._build_cell_html(self.tr(REPORT_FACTOR), "th"),
+                            self._build_cell_html(self.tr(REPORT_UNCERTAINTY_TYPE), "th"),
                             self._build_cell_html(self.tr(REPORT_CENTRAL_VALUE), "th"),
                             self._build_cell_html(self.tr(REPORT_STANDARD_UNCERTAINTY), "th"),
                             self._build_cell_html(self.tr(REPORT_DOF), "th"),
@@ -890,6 +926,7 @@ class ReportTab(BaseTab):
                         for item in budget:
                             budget_rows.append([
                                 self._build_variable_cell_html(item['variable']),
+                                self._build_cell_html(item['type']),
                                 self._build_cell_html(item['central_value']),
                                 self._build_cell_html(item['standard_uncertainty']),
                                 self._build_cell_html(item['dof']),
@@ -903,19 +940,24 @@ class ReportTab(BaseTab):
                             header_row_indexes={0},
                             table_classes="three-line budget-table",
                         ))
+                    else:
+                        budget_parts.append(
+                            f'<p class="not-calculated">{html_lib.escape(tr_ui("未計算（入力データ未了）"))}</p>'
+                        )
 
                     # Calculation result
                     result_parts.append(f"<h4>{self.tr(REPORT_CALCULATION_RESULT)}</h4>")
                     if formatted_equation is None:
                         formatted_equation = self.equation_formatter.format_equation(equation)
+                    coverage_prob_note = self._format_coverage_probability_note(result_var)
                     result_rows = [
                         [self._build_cell_html(self.tr(REPORT_ITEM), "th"), self._build_cell_html(self.tr(REPORT_VALUE), "th")],
-                        [self._build_cell_html(self.tr(REPORT_EQUATION)), f"<td>{formatted_equation}</td>"],
-                        [self._build_cell_html(self.tr(REPORT_CENTRAL_VALUE)), self._build_cell_html(calc_tab.central_value_label.text())],
-                        [self._build_cell_html(self.tr(REPORT_COMBINED_UNCERTAINTY)), self._build_cell_html(calc_tab.standard_uncertainty_label.text())],
-                        [self._build_cell_html(self.tr(REPORT_EFFECTIVE_DOF)), self._build_cell_html(calc_tab.effective_degrees_of_freedom_label.text())],
-                        [self._build_coverage_factor_cell_html(self.tr(REPORT_COVERAGE_FACTOR)), self._build_cell_html(calc_tab.coverage_factor_label.text())],
-                        [self._build_cell_html(self.tr(REPORT_EXPANDED_UNCERTAINTY)), self._build_cell_html(calc_tab.expanded_uncertainty_label.text())],
+                        [self._build_cell_html(self.tr(REPORT_EQUATION)), f'<td class="equation-cell">{formatted_equation}</td>'],
+                        [self._build_cell_html(self.tr(REPORT_CENTRAL_VALUE)), self._build_cell_html(central_label_text)],
+                        [self._build_cell_html(self.tr(REPORT_COMBINED_UNCERTAINTY)), self._build_cell_html(combined_label_text)],
+                        [self._build_cell_html(self.tr(REPORT_EFFECTIVE_DOF)), self._build_cell_html(eff_dof_label_text)],
+                        [self._build_coverage_factor_cell_html(self.tr(REPORT_COVERAGE_FACTOR)), self._build_cell_html(f"{coverage_label_text}{coverage_prob_note}")],
+                        [self._build_cell_html(self.tr(REPORT_EXPANDED_UNCERTAINTY)), self._build_cell_html(expanded_label_text)],
                     ]
                     result_parts.append(self._render_three_line_table(result_rows, header_row_indexes={0}))
                     if hasattr(calc_tab,'evaluation_note_label') and calc_tab.evaluation_note_label.text():
@@ -987,6 +1029,27 @@ class ReportTab(BaseTab):
             ))
             revision_history_html = "\n".join(revision_parts)
 
+            calibration_summary_html = ""
+            if summary_rows:
+                summary_prob_note = self._format_coverage_probability_note(result_var)
+                summary_header = [
+                    self._build_cell_html(tr_ui('校正点'), "th"),
+                    self._build_cell_html(self.tr(REPORT_CENTRAL_VALUE), "th"),
+                    self._build_cell_html(self.tr(REPORT_COMBINED_UNCERTAINTY), "th"),
+                    self._build_coverage_factor_cell_html(self.tr(REPORT_COVERAGE_FACTOR), "th"),
+                    self._build_cell_html(f"{self.tr(REPORT_EXPANDED_UNCERTAINTY)}{summary_prob_note}", "th"),
+                ]
+                calibration_summary_html = (
+                    f'<div class="title">{html_lib.escape(tr_ui("校正点サマリー"))}</div>\n'
+                    + self._render_three_line_table(
+                        [summary_header, *summary_rows],
+                        header_row_indexes={0},
+                        table_classes="three-line summary-table",
+                    )
+                )
+
+            document_footer_html = self._build_document_footer_html()
+
             document_template = self._load_report_template("document", self._FALLBACK_DOCUMENT_TEMPLATE)
             rendered_html = Template(document_template).safe_substitute(
                 title=self.tr(REPORT_TITLE_HTML),
@@ -997,14 +1060,62 @@ class ReportTab(BaseTab):
                 model_equation=model_equation_html,
                 correlation_matrix=correlation_matrix_html,
                 variable_list=variable_list_html,
+                calibration_summary=calibration_summary_html,
                 calibration_points="\n".join(point_blocks),
                 revision_history=revision_history_html,
+                document_footer=document_footer_html,
             )
             return embed_report_images(rendered_html, getattr(self.parent, 'image_assets', {}))
 
         except Exception as e:
             log_error(f"HTML逕滓・繧ｨ繝ｩ繝ｼ: {str(e)}", details=traceback.format_exc())
             return self.tr(HTML_GENERATION_ERROR)
+
+    @staticmethod
+    def _format_detail_number(value, placeholder='-'):
+        text = format_zero_safe_str(value)
+        if text is None:
+            return placeholder
+        text = str(text).strip()
+        if not text or text == placeholder:
+            return placeholder
+        try:
+            decimal_value = Decimal(text)
+        except (InvalidOperation, ValueError):
+            return text
+        if not decimal_value.is_finite():
+            return text
+        # Trim overly long unrounded decimals (e.g. 28-digit Decimal strings) to 6 significant digits.
+        digits_only = ''.join(ch for ch in text.split('e')[0].split('E')[0] if ch.isdigit()).lstrip('0')
+        if len(digits_only) > 6:
+            return format_zero_safe_str(f"{float(decimal_value):.6g}")
+        return text
+
+    def _format_coverage_probability_note(self, result_var):
+        try:
+            from src.utils.coverage import coverage_probability, output_coverage_settings
+            var_info = getattr(self.parent, 'variable_values', {}).get(result_var, {})
+            settings = output_coverage_settings(var_info if isinstance(var_info, dict) else {})
+            prob = coverage_probability(settings)
+            if prob is None:
+                return ""
+            pct = f"{prob * 100:g}%"
+            return f"（{tr_ui('信頼の水準 約')}{pct}）"
+        except Exception:
+            return ""
+
+    def _build_document_footer_html(self):
+        timestamp = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        current_path = getattr(self.parent, "current_file_path", None)
+        source_name = Path(current_path).name if current_path else tr_ui("未保存")
+        end_label = html_lib.escape(tr_ui("以上"))
+        footer_text = html_lib.escape(
+            f"Calibration Uncertainty Tool v1.00.01 | {tr_ui('生成日時')}: {timestamp} | {tr_ui('元ファイル')}: {source_name}"
+        )
+        return (
+            f'<div class="document-end">{end_label}</div>\n'
+            f'<div class="document-footer">{footer_text}</div>'
+        )
 
     def get_revision_rows(self, document_info):
         """Get parsed revision rows."""

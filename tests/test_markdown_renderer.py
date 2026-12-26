@@ -58,3 +58,11 @@ def test_markdown_renderer_renders_expected_structures():
     assert '<td style="text-align: left;">align left</td>' in html
     assert '<td style="text-align: right;">align right</td>' in html
     assert '<td style="text-align: center;">align center</td>' in html
+
+
+def test_markdown_renderer_preserves_math_multiplication_asterisks():
+    html = render_markdown_to_html("0.1*0.15ppm + 0.1*1ppm and *italic* and **bold**")
+    assert "0.1*0.15ppm + 0.1*1ppm" in html
+    assert "<em>0.15ppm" not in html
+    assert "<em>italic</em>" in html
+    assert "<strong>bold</strong>" in html

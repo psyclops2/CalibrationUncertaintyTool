@@ -4,6 +4,8 @@
 body {
   font-family: sans-serif;
   margin: 20px;
+  background-color: #ffffff;
+  color: #222222;
 }
 
 .container {
@@ -108,19 +110,54 @@ table {
   border-bottom: 1.5px solid #222 !important;
 }
 
-.budget-table th:nth-child(2),
-.budget-table td:nth-child(2),
 .budget-table th:nth-child(3),
 .budget-table td:nth-child(3),
 .budget-table th:nth-child(4),
 .budget-table td:nth-child(4),
-.budget-table th:nth-child(6),
-.budget-table td:nth-child(6),
+.budget-table th:nth-child(5),
+.budget-table td:nth-child(5),
 .budget-table th:nth-child(7),
 .budget-table td:nth-child(7),
 .budget-table th:nth-child(8),
-.budget-table td:nth-child(8) {
+.budget-table td:nth-child(8),
+.budget-table th:nth-child(9),
+.budget-table td:nth-child(9) {
   text-align: right;
+}
+
+.budget-summary-row td {
+  font-weight: bold;
+  border-top: 1px solid #666 !important;
+}
+
+.summary-table th:nth-child(n+2),
+.summary-table td:nth-child(n+2) {
+  text-align: right;
+}
+
+.equation-cell {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.not-calculated {
+  color: #666;
+  font-style: italic;
+  margin: 6px 0 16px;
+}
+
+.document-end {
+  text-align: center;
+  margin-top: 28px;
+  font-weight: bold;
+}
+
+.document-footer {
+  margin-top: 16px;
+  padding-top: 8px;
+  border-top: 1px solid #ccc;
+  font-size: 11px;
+  color: #555;
 }
 
 .measurements-table th,
@@ -152,6 +189,14 @@ table {
   width: 100%;
   border-collapse: collapse;
   margin-top: 10px;
+}
+
+@page {
+  @bottom-right {
+    content: "Page " counter(page) " / " counter(pages);
+    font-size: 9pt;
+    color: #555;
+  }
 }
 
 @media print {
