@@ -949,14 +949,13 @@ class ReportTab(BaseTab):
                     result_parts.append(f"<h4>{self.tr(REPORT_CALCULATION_RESULT)}</h4>")
                     if formatted_equation is None:
                         formatted_equation = self.equation_formatter.format_equation(equation)
-                    coverage_prob_note = self._format_coverage_probability_note(result_var)
                     result_rows = [
                         [self._build_cell_html(self.tr(REPORT_ITEM), "th"), self._build_cell_html(self.tr(REPORT_VALUE), "th")],
                         [self._build_cell_html(self.tr(REPORT_EQUATION)), f'<td class="equation-cell">{formatted_equation}</td>'],
                         [self._build_cell_html(self.tr(REPORT_CENTRAL_VALUE)), self._build_cell_html(central_label_text)],
                         [self._build_cell_html(self.tr(REPORT_COMBINED_UNCERTAINTY)), self._build_cell_html(combined_label_text)],
                         [self._build_cell_html(self.tr(REPORT_EFFECTIVE_DOF)), self._build_cell_html(eff_dof_label_text)],
-                        [self._build_coverage_factor_cell_html(self.tr(REPORT_COVERAGE_FACTOR)), self._build_cell_html(f"{coverage_label_text}{coverage_prob_note}")],
+                        [self._build_coverage_factor_cell_html(self.tr(REPORT_COVERAGE_FACTOR)), self._build_cell_html(coverage_label_text)],
                         [self._build_cell_html(self.tr(REPORT_EXPANDED_UNCERTAINTY)), self._build_cell_html(expanded_label_text)],
                     ]
                     result_parts.append(self._render_three_line_table(result_rows, header_row_indexes={0}))
@@ -1031,13 +1030,12 @@ class ReportTab(BaseTab):
 
             calibration_summary_html = ""
             if summary_rows:
-                summary_prob_note = self._format_coverage_probability_note(result_var)
                 summary_header = [
                     self._build_cell_html(tr_ui('校正点'), "th"),
                     self._build_cell_html(self.tr(REPORT_CENTRAL_VALUE), "th"),
                     self._build_cell_html(self.tr(REPORT_COMBINED_UNCERTAINTY), "th"),
                     self._build_coverage_factor_cell_html(self.tr(REPORT_COVERAGE_FACTOR), "th"),
-                    self._build_cell_html(f"{self.tr(REPORT_EXPANDED_UNCERTAINTY)}{summary_prob_note}", "th"),
+                    self._build_cell_html(self.tr(REPORT_EXPANDED_UNCERTAINTY), "th"),
                 ]
                 calibration_summary_html = (
                     f'<div class="title">{html_lib.escape(tr_ui("校正点サマリー"))}</div>\n'
@@ -1090,19 +1088,6 @@ class ReportTab(BaseTab):
         if len(digits_only) > 6:
             return format_zero_safe_str(f"{float(decimal_value):.6g}")
         return text
-
-    def _format_coverage_probability_note(self, result_var):
-        try:
-            from src.utils.coverage import coverage_probability, output_coverage_settings
-            var_info = getattr(self.parent, 'variable_values', {}).get(result_var, {})
-            settings = output_coverage_settings(var_info if isinstance(var_info, dict) else {})
-            prob = coverage_probability(settings)
-            if prob is None:
-                return ""
-            pct = f"{prob * 100:g}%"
-            return f"（{tr_ui('信頼の水準 約')}{pct}）"
-        except Exception:
-            return ""
 
     def _build_document_footer_html(self):
         timestamp = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
