@@ -2,6 +2,7 @@ import traceback
 from contextlib import contextmanager
 
 from .app_logger import log_error
+from .translation_keys import NORMAL_DISTRIBUTION
 from .variable_utils import get_distribution_translation_key, evaluate_type_a_value
 from decimal import DecimalException
 
@@ -113,12 +114,15 @@ class ValueHandler:
             return ""
 
     def get_distribution(self, var):
-        """Get distribution (Type B only)."""
+        """Get distribution (Type A returns normal distribution; Type B returns configured distribution)."""
         try:
             var_data, _ = self._get_current_value_data(var)
             if not var_data:
                 return ""
-            if var_data.get("type") != "B":
+            var_type = var_data.get("type")
+            if var_type == "A":
+                return NORMAL_DISTRIBUTION
+            if var_type != "B":
                 return ""
             distribution = var_data.get("distribution", "")
             return get_distribution_translation_key(distribution) or distribution
